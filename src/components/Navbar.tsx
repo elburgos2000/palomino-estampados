@@ -16,7 +16,7 @@ const NAV_LINKS = [
   { href: "/#productos", label: "Productos & Tallas" },
   { href: "/#plantillas", label: "Plantillas" },
   { href: "/#preprensa", label: "Calidad 300 DPI" },
-  { href: "/estudio", label: "Estudio 2D + IA" },
+  { href: "/estudio", label: "Estudio de Creación" },
 ];
 
 export function Navbar() {
@@ -69,10 +69,10 @@ export function Navbar() {
         <div className="flex items-center gap-2.5">
           <Link
             href="/estudio"
-            className="hidden items-center gap-1.5 rounded-full bg-zinc-950 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-orange-600 sm:inline-flex"
+            className="hidden items-center gap-1.5 rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:brightness-110 sm:inline-flex"
           >
-            <Sparkles className="h-3.5 w-3.5 text-orange-400" />
-            Diseñar ahora
+            <Sparkles className="h-3.5 w-3.5" />
+            Estudio de Creación
           </Link>
 
           <button
@@ -117,10 +117,10 @@ export function Navbar() {
             <Link
               href="/estudio"
               onClick={() => setMobileOpen(false)}
-              className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-zinc-950 px-4 py-3 text-sm font-semibold text-white"
+              className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 px-4 py-3 text-sm font-bold text-white"
             >
-              <Sparkles className="h-4 w-4 text-orange-400" />
-              Abrir Estudio 2D + IA
+              <Sparkles className="h-4 w-4" />
+              Abrir Estudio de Creación
             </Link>
           </div>
         </div>

@@ -94,10 +94,10 @@ export function StorefrontHome() {
             <div className="mt-7 flex flex-col gap-3 sm:flex-row">
               <Link
                 href={`/estudio?blank=${heroBlank.id}&template=${heroTemplate.id}`}
-                className="inline-flex items-center justify-center gap-2 rounded-full bg-zinc-950 px-7 py-3.5 text-sm font-bold text-white shadow-lg shadow-zinc-950/15 transition hover:bg-orange-600"
+                className="inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-violet-600 to-cyan-500 px-7 py-3.5 text-sm font-bold text-white shadow-lg shadow-violet-600/20 transition hover:brightness-110"
               >
-                <Sparkles className="h-4 w-4 text-orange-400" />
-                Abrir Estudio 2D + IA
+                <Sparkles className="h-4 w-4" />
+                Ir al Estudio de Creación
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <a

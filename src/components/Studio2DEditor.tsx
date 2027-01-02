@@ -1,14 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
-  AlertTriangle,
   AlignCenterHorizontal,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
-  CheckCircle2,
-  Code2,
+  ChevronLeft,
   Copy,
   Download,
   Eraser,
@@ -16,43 +17,39 @@ import {
   EyeOff,
   FlipHorizontal2,
   FlipVertical2,
-  Grid,
+  Home,
   ImagePlus,
   Layers,
+  LayoutGrid,
   Lock,
   Redo2,
   RotateCw,
-  Ruler,
   Shapes,
   ShoppingBag,
-  SlidersHorizontal,
   Sparkles,
   Trash2,
   Type,
   Undo2,
   Unlock,
+  UploadCloud,
   Wand2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
-  BLANK_PRODUCTS,
   DESIGN_CATEGORIES,
   DESIGN_TEMPLATES,
   getBlankById,
-  getEffectivePrintSpec,
   getTemplateById,
   type CategorySlug,
 } from "@/data/catalog";
 import {
-  calculateEffectiveDpi,
-  calculatePrepressDimensionsPx,
-  calculateVolumeUnitPrice,
   DesignJsonV1Schema,
-  formatCop,
-  type BlendMode,
   type DesignJsonV1,
   type DesignLayer,
   type ImageLayer,
+  type ImageMaskShape,
   type ShapeLayer,
   type TextLayer,
 } from "@/contracts/design";
@@ -77,15 +74,14 @@ import {
   type CanvaShapePreset,
   type TextStylePreset,
 } from "@/lib/canva-elements";
-import {
-  renderMockupPreviewDataUrl,
-  renderPrepressAssetDataUrl,
-} from "@/lib/prepress-renderer";
+import { renderPrepressAssetDataUrl } from "@/lib/prepress-renderer";
 import { useCart } from "@/context/CartContext";
-import { SizeGuideModal } from "@/components/SizeGuideModal";
+import { ApplyToProductView } from "@/components/ApplyToProductView";
 
-type ViewMode = "cliente" | "plantilla";
-type EditorTab = "plantillas" | "elementos" | "editar" | "ia" | "pedido";
+type StudioStep = "design" | "products";
+type RailTool = "diseno" | "elementos" | "texto" | "subidos" | "ia" | "capas";
+type CanvasBg = "white" | "transparent" | "dark";
+type ArtboardRatio = "1:1" | "3:4" | "2:1";
 
 const SWATCH_COLORS = [
   "#09090B",
@@ -108,6 +104,30 @@ const FONT_CLASS_MAP: Record<TextLayer["fontFamily"], string> = {
   street: "font-black tracking-tight",
 };
 
+const RATIO_META: Record<
+  ArtboardRatio,
+  { label: string; aspectClass: string; widthMm: number; heightMm: number }
+> = {
+  "1:1": {
+    label: "Cuadrado 1:1 (Estándar)",
+    aspectClass: "aspect-square",
+    widthMm: 280,
+    heightMm: 280,
+  },
+  "3:4": {
+    label: "Vertical 3:4 (Camisetas / Busos)",
+    aspectClass: "aspect-[3/4]",
+    widthMm: 280,
+    heightMm: 360,
+  },
+  "2:1": {
+    label: "Panorámico 2:1 (Mugs / Gorras)",
+    aspectClass: "aspect-[2/1]",
+    widthMm: 200,
+    heightMm: 95,
+  },
+};
+
 function uid(prefix: string) {
   return `${prefix}-${Date.now().toString(36)}-${Math.random()
     .toString(36)
@@ -124,9 +144,7 @@ function downloadDataUrl(dataUrl: string, filename: string) {
 }
 
 function createInitialLayers(
-  tpl: (typeof DESIGN_TEMPLATES)[number],
-  isCurvedBlank: boolean,
-  defaultCurve: number
+  tpl: (typeof DESIGN_TEMPLATES)[number]
 ): DesignLayer[] {
   const imgLayer: ImageLayer = {
     id: "layer-art-1",
@@ -137,10 +155,10 @@ function createInitialLayers(
     naturalHeight: tpl.naturalHeight,
     x: 50,
     y: 45,
-    scale: 0.9,
+    scale: 0.86,
     rotation: 0,
-    opacity: 0.96,
-    blendMode: "multiply",
+    opacity: 1,
+    blendMode: "normal",
     flipX: false,
     flipY: false,
     brightness: 100,
@@ -164,11 +182,11 @@ function createInitialLayers(
     color: tpl.defaultTextColor,
     strokeColor: "#FFFFFF",
     strokeWidth: 0,
-    curveAmount: isCurvedBlank ? defaultCurve : tpl.defaultCurveAmount,
+    curveAmount: tpl.defaultCurveAmount,
     letterSpacing: 1.5,
     uppercase: true,
     x: 50,
-    y: 86,
+    y: 88,
     scale: 1,
     rotation: 0,
     opacity: 1,
@@ -181,7 +199,7 @@ function createInitialLayers(
 
 export function Studio2DEditor() {
   const searchParams = useSearchParams();
-  const { addItem } = useCart();
+  const { totalUnits, openCart } = useCart();
 
   const initialBlank = getBlankById(
     searchParams.get("blank") ?? "sku-tee-oversize"
@@ -189,41 +207,38 @@ export function Studio2DEditor() {
   const initialTemplate =
     getTemplateById(searchParams.get("template") ?? "") ?? DESIGN_TEMPLATES[0];
   const initialTabParam = searchParams.get("tab");
-  const initialColorParam = searchParams.get("color");
+  const initialColorParam = searchParams.get("color") ?? undefined;
 
-  // Product & variant state
-  const [blankId, setBlankId] = useState<string>(initialBlank.id);
-  const [colorId, setColorId] = useState<string>(
-    initialBlank.colors.find((c) => c.id === initialColorParam)?.id ??
-      initialBlank.colors[0].id
-  );
-  const [sizeCode, setSizeCode] = useState<string>(
-    initialBlank.sizes.find((s) => s.code === "M")?.code ??
-      initialBlank.sizes[0].code
-  );
-  const [quantity, setQuantity] = useState<number>(1);
-
-  // Studio UI state
-  const [viewMode, setViewMode] = useState<ViewMode>("cliente");
-  const [activeTab, setActiveTab] = useState<EditorTab>(
-    initialTabParam === "ia" ? "ia" : "elementos"
-  );
-  const [templateFilter, setTemplateFilter] = useState<CategorySlug | "all">(
-    "all"
-  );
-  const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
-  const [showJsonInspector, setShowJsonInspector] = useState(false);
+  // 2-Step Canva Flow: 1. Design freely on clean Canva artboard -> 2. Apply to any product
+  const [step, setStep] = useState<StudioStep>("design");
+  const [designTitle, setDesignTitle] = useState<string>(initialTemplate.title);
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(
     initialTemplate.id
   );
+  const [renderedArtDataUrl, setRenderedArtDataUrl] = useState<string | null>(
+    null
+  );
 
-  // Multi-layer stack + Undo/Redo history (Canva-grade!)
+  // Canva Left Rail & Drawer
+  const [activeRail, setActiveRail] = useState<RailTool>(
+    initialTabParam === "ia" ? "ia" : "elementos"
+  );
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(true);
+  const [templateFilter, setTemplateFilter] = useState<CategorySlug | "all">(
+    "all"
+  );
+
+  // Artboard settings
+  const [canvasBg, setCanvasBg] = useState<CanvasBg>("white");
+  const [artboardRatio, setArtboardRatio] = useState<ArtboardRatio>("1:1");
+  const [zoomPct, setZoomPct] = useState<number>(100);
+  const [uploadedLibrary, setUploadedLibrary] = useState<
+    Array<{ id: string; name: string; src: string; width: number; height: number }>
+  >([]);
+
+  // Multi-layer stack + Undo/Redo history
   const [layers, setLayers] = useState<DesignLayer[]>(() =>
-    createInitialLayers(
-      initialTemplate,
-      initialBlank.productType === "mug" || initialBlank.productType === "gorra",
-      initialBlank.defaultCurveAmount
-    )
+    createInitialLayers(initialTemplate)
   );
   const [pastHistory, setPastHistory] = useState<DesignLayer[][]>([]);
   const [futureHistory, setFutureHistory] = useState<DesignLayer[][]>([]);
@@ -235,7 +250,7 @@ export function Studio2DEditor() {
     y: false,
   });
 
-  // AI Studio state (real generation + multi-image editing)
+  // AI Studio state
   const [aiMode, setAiMode] = useState<AiMode>("generate");
   const [aiStyle, setAiStyle] = useState<AiStylePreset>("anime-ink");
   const [aiPrompt, setAiPrompt] = useState<string>(
@@ -256,13 +271,13 @@ export function Studio2DEditor() {
   const [aiQuotaLeft, setAiQuotaLeft] = useState(10);
   const [aiMeta, setAiMeta] = useState<DesignJsonV1["aiMeta"]>(null);
 
-  // Export & feedback
+  // Busy & status
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [bgAiProgress, setBgAiProgress] = useState<number>(0);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Direct Canvas Pointer Interaction (Move / Resize / Rotate)
-  const printBoxRef = useRef<HTMLDivElement | null>(null);
+  // Direct Canvas Pointer Interaction
+  const artboardRef = useRef<HTMLDivElement | null>(null);
   const interactionRef = useRef<{
     kind: "move" | "resize" | "rotate";
     layerId: string;
@@ -292,7 +307,10 @@ export function Studio2DEditor() {
     };
   }, []);
 
-  // History helpers
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+  }, []);
+
   const commitLayers = useCallback(
     (updater: (prev: DesignLayer[]) => DesignLayer[]) => {
       setLayers((prev) => {
@@ -325,115 +343,24 @@ export function Studio2DEditor() {
     });
   }, [layers]);
 
-  // Derived active blank, color, size, and print spec
-  const product = useMemo(() => getBlankById(blankId), [blankId]);
-  const colorVariant = useMemo(
-    () => product.colors.find((c) => c.id === colorId) ?? product.colors[0],
-    [product, colorId]
-  );
-  const sizeOption = useMemo(
-    () => product.sizes.find((s) => s.code === sizeCode) ?? product.sizes[0],
-    [product, sizeCode]
-  );
-  const printSpec = useMemo(
-    () => getEffectivePrintSpec(product, sizeOption.code),
-    [product, sizeOption.code]
-  );
-  const prepressDims = useMemo(
-    () => calculatePrepressDimensionsPx(printSpec),
-    [printSpec]
-  );
-
   const selectedLayer = useMemo(
     () => layers.find((l) => l.id === selectedLayerId) ?? null,
     [layers, selectedLayerId]
   );
 
-  // Find active reference image for AI Edit mode
   const primaryImageLayer = useMemo(() => {
     if (selectedLayer?.type === "image") return selectedLayer;
     return layers.find((l): l is ImageLayer => l.type === "image") ?? null;
   }, [layers, selectedLayer]);
 
-  // Live DPI Semaphore across ALL visible image layers (takes the strictest/lowest DPI)
-  const dpiReport = useMemo(() => {
-    const visibleImages = layers.filter(
-      (l): l is ImageLayer => l.type === "image" && l.visible
-    );
-    if (visibleImages.length === 0) {
-      return {
-        effectiveDpi: 300,
-        status: "optimo" as const,
-        label: "Vector / Texto (300+ DPI)",
-        recommendation:
-          "Solo elementos vectoriales y texto: nitidez infinita a 300 DPI.",
-      };
-    }
-    let worst = calculateEffectiveDpi({
-      naturalWidthPx: visibleImages[0].naturalWidth,
-      naturalHeightPx: visibleImages[0].naturalHeight,
-      printWidthMm: printSpec.widthMm,
-      printHeightMm: printSpec.heightMm,
-      layerScale: visibleImages[0].scale,
-    });
-    for (const img of visibleImages.slice(1)) {
-      const report = calculateEffectiveDpi({
-        naturalWidthPx: img.naturalWidth,
-        naturalHeightPx: img.naturalHeight,
-        printWidthMm: printSpec.widthMm,
-        printHeightMm: printSpec.heightMm,
-        layerScale: img.scale,
-      });
-      if (report.effectiveDpi < worst.effectiveDpi) worst = report;
-    }
-    return worst;
-  }, [layers, printSpec]);
-
-  // Live pricing with size delta + volume tiers
-  const unitBaseWithSize = product.basePriceCop + sizeOption.priceDeltaCop;
-  const pricing = useMemo(
-    () => calculateVolumeUnitPrice(unitBaseWithSize, quantity),
-    [unitBaseWithSize, quantity]
-  );
-
-  // Validated design_json v1 contract
-  const designJson: DesignJsonV1 = useMemo(() => {
-    const draft: DesignJsonV1 = {
-      version: "1.0",
-      designId: `dsn-${product.productType}-${activeTemplateId ?? "custom"}`,
-      templateId: activeTemplateId,
-      skuId: product.id,
-      colorId: colorVariant.id,
-      sizeCode: sizeOption.code,
-      printSpec,
-      layers,
-      aiMeta,
-      updatedAt: new Date().toISOString(),
-    };
-    return DesignJsonV1Schema.parse(draft);
-  }, [
-    product.id,
-    product.productType,
-    activeTemplateId,
-    colorVariant.id,
-    sizeOption.code,
-    printSpec,
-    layers,
-    aiMeta,
-  ]);
-
-  // Layer mutation helpers
   const updateLayer = useCallback(
     (id: string, patch: Partial<DesignLayer>, recordHistory = false) => {
       const apply = (prev: DesignLayer[]) =>
         prev.map((layer) =>
           layer.id === id ? ({ ...layer, ...patch } as DesignLayer) : layer
         );
-      if (recordHistory) {
-        commitLayers(apply);
-      } else {
-        setLayers(apply);
-      }
+      if (recordHistory) commitLayers(apply);
+      else setLayers(apply);
     },
     [commitLayers]
   );
@@ -442,9 +369,9 @@ export function Studio2DEditor() {
     (id: string) => {
       commitLayers((prev) => prev.filter((l) => l.id !== id));
       if (selectedLayerId === id) setSelectedLayerId(null);
-      setStatusMessage("Capa eliminada (puedes deshacer con Ctrl+Z).");
+      showToast("Capa eliminada (Ctrl+Z para deshacer).");
     },
-    [commitLayers, selectedLayerId]
+    [commitLayers, selectedLayerId, showToast]
   );
 
   const duplicateLayer = useCallback(
@@ -461,9 +388,9 @@ export function Studio2DEditor() {
       };
       commitLayers((prev) => [...prev, copy]);
       setSelectedLayerId(copy.id);
-      setStatusMessage(`Capa "${target.name}" duplicada.`);
+      showToast(`Capa "${target.name}" duplicada.`);
     },
-    [layers, commitLayers]
+    [layers, commitLayers, showToast]
   );
 
   const moveLayerOrder = useCallback(
@@ -481,9 +408,10 @@ export function Studio2DEditor() {
     [commitLayers]
   );
 
-  // Keyboard shortcuts (Ctrl+Z, Ctrl+Y, Delete)
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (step !== "design") return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
@@ -505,9 +433,81 @@ export function Studio2DEditor() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndo, handleRedo, selectedLayer, deleteLayer]);
+  }, [step, handleUndo, handleRedo, selectedLayer, deleteLayer]);
 
-  // Add new Canva elements (Shapes, Text Presets, Uploaded Images)
+  // Render composite artboard PNG and open Step 2 (Choose Camiseta / Buso / Mug / Gorra / Termo)
+  const handleProceedToProducts = async () => {
+    setBusyAction("render-artboard");
+    try {
+      const ratioSpec = RATIO_META[artboardRatio];
+      const tempDesign = DesignJsonV1Schema.parse({
+        version: "1.0",
+        designId: `dsn-artboard-${Date.now().toString(36)}`,
+        templateId: activeTemplateId,
+        skuId: initialBlank.id,
+        colorId: initialBlank.colors[0].id,
+        sizeCode: initialBlank.sizes[0].code,
+        printSpec: {
+          widthMm: ratioSpec.widthMm,
+          heightMm: ratioSpec.heightMm,
+          bleedMm: 0,
+          safeMarginMm: 0,
+          targetDpi: 300,
+        },
+        layers,
+        aiMeta,
+        updatedAt: new Date().toISOString(),
+      });
+      const rendered = await renderPrepressAssetDataUrl(tempDesign, {
+        includeCropMarks: false,
+        maxDimensionPx: 1200,
+      });
+      setRenderedArtDataUrl(rendered.dataUrl);
+      setStep("products");
+    } catch {
+      showToast("No se pudo compilar la vista previa del lienzo.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleQuickDownloadPng = async () => {
+    setBusyAction("quick-png");
+    try {
+      const ratioSpec = RATIO_META[artboardRatio];
+      const tempDesign = DesignJsonV1Schema.parse({
+        version: "1.0",
+        designId: `dsn-png-${Date.now().toString(36)}`,
+        templateId: activeTemplateId,
+        skuId: initialBlank.id,
+        colorId: initialBlank.colors[0].id,
+        sizeCode: initialBlank.sizes[0].code,
+        printSpec: {
+          widthMm: ratioSpec.widthMm,
+          heightMm: ratioSpec.heightMm,
+          bleedMm: 0,
+          safeMarginMm: 0,
+          targetDpi: 300,
+        },
+        layers,
+        aiMeta,
+        updatedAt: new Date().toISOString(),
+      });
+      const rendered = await renderPrepressAssetDataUrl(tempDesign, {
+        includeCropMarks: false,
+        maxDimensionPx: 2400,
+      });
+      downloadDataUrl(
+        rendered.dataUrl,
+        `${designTitle.toLowerCase().replace(/\s+/g, "-")}-300dpi.png`
+      );
+      showToast("PNG transparente de alta resolución descargado.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // Add Shapes, Text, Uploads, Templates
   const handleAddShape = (preset: CanvaShapePreset) => {
     const newShape: ShapeLayer = {
       id: uid("shape"),
@@ -519,7 +519,7 @@ export function Studio2DEditor() {
       strokeWidth: 5,
       x: 50,
       y: 50,
-      scale: 0.55,
+      scale: 0.45,
       rotation: 0,
       opacity: 1,
       visible: true,
@@ -527,8 +527,7 @@ export function Studio2DEditor() {
     };
     commitLayers((prev) => [...prev, newShape]);
     setSelectedLayerId(newShape.id);
-    setActiveTab("editar");
-    setStatusMessage(`Elemento "${preset.name}" agregado al lienzo.`);
+    showToast(`Elemento "${preset.name}" añadido.`);
   };
 
   const handleAddTextPreset = (preset: TextStylePreset) => {
@@ -540,14 +539,14 @@ export function Studio2DEditor() {
       fontFamily: preset.patch.fontFamily ?? "display",
       fontSize: preset.patch.fontSize ?? 18,
       fontWeight: preset.patch.fontWeight ?? "800",
-      color: colorVariant.isDarkBlank ? "#FFFFFF" : "#09090B",
-      strokeColor: colorVariant.isDarkBlank ? "#09090B" : "#FFFFFF",
+      color: canvasBg === "dark" ? "#FFFFFF" : "#09090B",
+      strokeColor: canvasBg === "dark" ? "#09090B" : "#FFFFFF",
       strokeWidth: 0,
       curveAmount: preset.patch.curveAmount ?? 0,
       letterSpacing: preset.patch.letterSpacing ?? 1.5,
       uppercase: preset.patch.uppercase ?? true,
       x: 50,
-      y: 22,
+      y: 20,
       scale: 1,
       rotation: 0,
       opacity: 1,
@@ -556,83 +555,102 @@ export function Studio2DEditor() {
     };
     commitLayers((prev) => [...prev, newText]);
     setSelectedLayerId(newText.id);
-    setActiveTab("editar");
-    setStatusMessage(`Texto "${preset.label}" agregado.`);
+    showToast(`Texto "${preset.label}" añadido.`);
   };
 
-  const handleFileUploadLayer = (
-    e: React.ChangeEvent<HTMLInputElement>,
-    replaceSelected = false
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result);
-      const probe = new Image();
-      probe.onload = () => {
-        setActiveTemplateId(null);
-        if (replaceSelected && selectedLayer?.type === "image") {
-          updateLayer(
-            selectedLayer.id,
-            {
-              name: file.name,
-              src: dataUrl,
-              naturalWidth: probe.naturalWidth,
-              naturalHeight: probe.naturalHeight,
-            },
-            true
-          );
-          setStatusMessage(`Imagen reemplazada por "${file.name}".`);
-        } else {
-          const newImg: ImageLayer = {
-            id: uid("img"),
-            type: "image",
+  const addImageToCanvas = (item: {
+    name: string;
+    src: string;
+    width: number;
+    height: number;
+  }) => {
+    const newImg: ImageLayer = {
+      id: uid("img"),
+      type: "image",
+      name: item.name,
+      src: item.src,
+      naturalWidth: item.width,
+      naturalHeight: item.height,
+      x: 50,
+      y: 50,
+      scale: 0.78,
+      rotation: 0,
+      opacity: 1,
+      blendMode: "normal",
+      flipX: false,
+      flipY: false,
+      brightness: 100,
+      contrast: 100,
+      saturate: 100,
+      grayscale: 0,
+      sepia: 0,
+      maskShape: "none",
+      visible: true,
+      locked: false,
+    };
+    commitLayers((prev) => [...prev, newImg]);
+    setSelectedLayerId(newImg.id);
+    showToast(`"${item.name}" añadido al lienzo.`);
+  };
+
+  const handleFileUploadLayer = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+
+    files.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result);
+        const probe = new Image();
+        probe.onload = () => {
+          const entry = {
+            id: uid("up"),
             name: file.name,
             src: dataUrl,
-            naturalWidth: probe.naturalWidth,
-            naturalHeight: probe.naturalHeight,
-            x: 50,
-            y: 50,
-            scale: 0.78,
-            rotation: 0,
-            opacity: 1,
-            blendMode: colorVariant.isDarkBlank ? "normal" : "multiply",
-            flipX: false,
-            flipY: false,
-            brightness: 100,
-            contrast: 100,
-            saturate: 100,
-            grayscale: 0,
-            sepia: 0,
-            maskShape: "none",
-            visible: true,
-            locked: false,
+            width: probe.naturalWidth || 1024,
+            height: probe.naturalHeight || 1024,
           };
-          commitLayers((prev) => [...prev, newImg]);
-          setSelectedLayerId(newImg.id);
-          setActiveTab("editar");
-          setStatusMessage(
-            `Nueva capa "${file.name}" (${probe.naturalWidth}×${probe.naturalHeight} px) agregada.`
-          );
-        }
+          setUploadedLibrary((prev) => [entry, ...prev]);
+          addImageToCanvas(entry);
+        };
+        probe.src = dataUrl;
       };
-      probe.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
+      reader.readAsDataURL(file);
+    });
     e.target.value = "";
   };
 
+  const handleApplyTemplate = (tplId: string, appendAsLayer = false) => {
+    const tpl = getTemplateById(tplId);
+    if (!tpl) return;
+
+    if (appendAsLayer) {
+      addImageToCanvas({
+        name: tpl.title,
+        src: tpl.artworkSrc,
+        width: tpl.naturalWidth,
+        height: tpl.naturalHeight,
+      });
+      return;
+    }
+
+    setActiveTemplateId(tpl.id);
+    setDesignTitle(tpl.title);
+    setAiMeta(null);
+    const nextLayers = createInitialLayers(tpl);
+    commitLayers(() => nextLayers);
+    setSelectedLayerId(nextLayers[0].id);
+    showToast(`Plantilla "${tpl.title}" cargada en tu mesa de trabajo.`);
+  };
+
+  // Photo Editing Actions
   const handleRemoveBgAi = async (layer: ImageLayer) => {
     setBusyAction("bg-ai");
     setBgAiProgress(5);
-    setStatusMessage(
-      "Cargando motor IA local en tu navegador para recortar el fondo de la foto..."
-    );
+    showToast("Quitando fondo con IA local en tu navegador...");
     try {
-      const cleaned = await removeBackgroundWithAiBrowser(
-        layer.src,
-        (pct) => setBgAiProgress(pct)
+      const cleaned = await removeBackgroundWithAiBrowser(layer.src, (pct) =>
+        setBgAiProgress(pct)
       );
       updateLayer(
         layer.id,
@@ -640,17 +658,16 @@ export function Studio2DEditor() {
           src: cleaned.dataUrl,
           naturalWidth: cleaned.width,
           naturalHeight: cleaned.height,
-          blendMode: "normal",
         },
         true
       );
-      setStatusMessage(
-        "Fondo eliminado con IA (PNG transparente real listo para camisetas claras, oscuras y mugs)."
-      );
+      showToast("Fondo eliminado con IA (PNG transparente listo).");
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "No se pudo recortar el fondo.";
-      setStatusMessage(`Error al quitar fondo con IA: ${msg}`);
+      showToast(
+        `Error al quitar fondo IA: ${
+          err instanceof Error ? err.message : "intenta de nuevo"
+        }`
+      );
     } finally {
       setBusyAction(null);
       setBgAiProgress(0);
@@ -658,7 +675,7 @@ export function Studio2DEditor() {
   };
 
   const handleRemoveWhiteBg = async (layer: ImageLayer) => {
-    setBusyAction("bg-remove");
+    setBusyAction("bg-white");
     try {
       const cleaned = await removeWhiteBackgroundDataUrl(layer.src);
       updateLayer(
@@ -667,15 +684,10 @@ export function Studio2DEditor() {
           src: cleaned.dataUrl,
           naturalWidth: cleaned.width,
           naturalHeight: cleaned.height,
-          blendMode: "normal",
         },
         true
       );
-      setStatusMessage(
-        "Fondo blanco eliminado (PNG transparente listo para prendas oscuras y DTF)."
-      );
-    } catch {
-      setStatusMessage("No se pudo procesar el fondo blanco de esta imagen.");
+      showToast("Fondo blanco eliminado.");
     } finally {
       setBusyAction(null);
     }
@@ -691,119 +703,48 @@ export function Studio2DEditor() {
           src: cleaned.dataUrl,
           naturalWidth: cleaned.width,
           naturalHeight: cleaned.height,
-          blendMode: "normal",
         },
         true
       );
-      setStatusMessage(
-        "Fondo negro eliminado (PNG transparente listo para camisetas blancas y mugs)."
-      );
-    } catch {
-      setStatusMessage("No se pudo procesar el fondo oscuro de esta imagen.");
+      showToast("Fondo negro eliminado.");
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleStickerOutline = async (layer: ImageLayer) => {
-    setBusyAction("sticker-outline");
+    setBusyAction("sticker");
     try {
-      const outlined = await applyStickerOutlineDataUrl(layer.src, "#FFFFFF", 14);
+      const outlined = await applyStickerOutlineDataUrl(
+        layer.src,
+        "#FFFFFF",
+        14
+      );
       updateLayer(
         layer.id,
         {
           src: outlined.dataUrl,
           naturalWidth: outlined.width,
           naturalHeight: outlined.height,
-          blendMode: "normal",
         },
         true
       );
-      setStatusMessage("Contorno sticker blanco aplicado alrededor del recorte.");
-    } catch {
-      setStatusMessage("No se pudo aplicar el contorno sticker.");
+      showToast("Contorno sticker blanco aplicado.");
     } finally {
       setBusyAction(null);
     }
   };
 
-  // Blank & Template handlers
-  const handleSelectBlank = (nextBlankId: string) => {
-    const next = getBlankById(nextBlankId);
-    setBlankId(next.id);
-    setColorId(next.colors[0].id);
-    setSizeCode(
-      next.sizes.find((s) => s.code === "M")?.code ?? next.sizes[0].code
-    );
-  };
-
-  const handleApplyTemplate = (tplId: string, appendAsLayer = false) => {
-    const tpl = getTemplateById(tplId);
-    if (!tpl) return;
-
-    if (appendAsLayer) {
-      const addedImg: ImageLayer = {
-        id: uid("tpl"),
-        type: "image",
-        name: tpl.title,
-        src: tpl.artworkSrc,
-        naturalWidth: tpl.naturalWidth,
-        naturalHeight: tpl.naturalHeight,
-        x: 50,
-        y: 50,
-        scale: 0.72,
-        rotation: 0,
-        opacity: 0.96,
-        blendMode: colorVariant.isDarkBlank ? "normal" : "multiply",
-        flipX: false,
-        flipY: false,
-        brightness: 100,
-        contrast: 100,
-        saturate: 100,
-        grayscale: 0,
-        sepia: 0,
-        maskShape: "none",
-        visible: true,
-        locked: false,
-      };
-      commitLayers((prev) => [...prev, addedImg]);
-      setSelectedLayerId(addedImg.id);
-      setStatusMessage(`"${tpl.title}" agregado como nueva capa sobre tu diseño.`);
-      return;
-    }
-
-    setActiveTemplateId(tpl.id);
-    setAiMeta(null);
-    const nextLayers = createInitialLayers(
-      tpl,
-      product.productType === "mug" || product.productType === "gorra",
-      product.defaultCurveAmount
-    );
-    if (colorVariant.isDarkBlank && nextLayers[1]?.type === "text") {
-      nextLayers[1].color = "#FFFFFF";
-    }
-    commitLayers(() => nextLayers);
-    setSelectedLayerId(nextLayers[0].id);
-    setStatusMessage(`Plantilla "${tpl.title}" cargada.`);
-  };
-
-  // AI handlers
+  // AI Generation / Multi-Image Edit
   const handleAiReferenceUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []).slice(0, 3);
-    if (files.length === 0) return;
-
     files.forEach((file) => {
       const reader = new FileReader();
       reader.onload = () => {
-        const dataUrl = String(reader.result);
         setAiUploadedRefs((prev) =>
           [
             ...prev,
-            {
-              id: uid("ref"),
-              name: file.name,
-              dataUrl,
-            },
+            { id: uid("ref"), name: file.name, dataUrl: String(reader.result) },
           ].slice(0, 3)
         );
       };
@@ -828,7 +769,7 @@ export function Studio2DEditor() {
       }
       if (referenceImages.length === 0) {
         setAiError(
-          "En modo Editar activa el arte del lienzo o sube al menos 1 imagen de referencia."
+          "En modo Editar activa la imagen del lienzo o sube al menos 1 imagen."
         );
         return;
       }
@@ -844,8 +785,8 @@ export function Studio2DEditor() {
           prompt: aiPrompt,
           stylePreset: aiStyle,
           mode: aiMode,
-          blankName: product.name,
-          isDarkBlank: colorVariant.isDarkBlank,
+          blankName: "print graphic",
+          isDarkBlank: canvasBg === "dark",
           referenceImages,
         }),
       });
@@ -855,33 +796,12 @@ export function Studio2DEditor() {
         return;
       }
 
-      setActiveTemplateId(null);
-      const newAiLayer: ImageLayer = {
-        id: uid("ai"),
-        type: "image",
+      addImageToCanvas({
         name: `IA ${aiMode === "edit" ? "Edit" : "Gen"} · ${aiStyle}`,
         src: data.artworkSrc,
-        naturalWidth: data.naturalWidth,
-        naturalHeight: data.naturalHeight,
-        x: 50,
-        y: 47,
-        scale: 0.9,
-        rotation: 0,
-        opacity: 1,
-        blendMode: colorVariant.isDarkBlank ? "normal" : "multiply",
-        flipX: false,
-        flipY: false,
-        brightness: 100,
-        contrast: 100,
-        saturate: 100,
-        grayscale: 0,
-        sepia: 0,
-        maskShape: "none",
-        visible: true,
-        locked: false,
-      };
-      commitLayers((prev) => [...prev, newAiLayer]);
-      setSelectedLayerId(newAiLayer.id);
+        width: data.naturalWidth,
+        height: data.naturalHeight,
+      });
       setAiHistory((prev) =>
         [
           {
@@ -900,17 +820,14 @@ export function Studio2DEditor() {
         moderationPassed: true,
       });
       setAiQuotaLeft((q) => Math.max(0, q - 1));
-      setStatusMessage(
-        `Arte IA (${data.provider} · ${data.naturalWidth}×${data.naturalHeight} px) agregado como nueva capa editable.`
-      );
     } catch {
-      setAiError("Error de conexión con el Estudio IA.");
+      setAiError("Error de conexión con el motor IA.");
     } finally {
       setAiLoading(false);
     }
   };
 
-  // Direct Canvas Pointer Interactions (Move / Resize Handle / Rotate Handle)
+  // Pointer Drag / Resize / Rotate on Canva Artboard
   const startInteraction = (
     e: React.PointerEvent,
     layer: DesignLayer,
@@ -918,9 +835,9 @@ export function Studio2DEditor() {
   ) => {
     e.stopPropagation();
     setSelectedLayerId(layer.id);
-    if (layer.locked || !printBoxRef.current) return;
+    if (layer.locked || !artboardRef.current) return;
 
-    const rect = printBoxRef.current.getBoundingClientRect();
+    const rect = artboardRef.current.getBoundingClientRect();
     const centerClientX = rect.left + (layer.x / 100) * rect.width;
     const centerClientY = rect.top + (layer.y / 100) * rect.height;
     const startAngleRad = Math.atan2(
@@ -949,9 +866,9 @@ export function Studio2DEditor() {
 
   const handleStagePointerMove = (e: React.PointerEvent) => {
     const active = interactionRef.current;
-    if (!active || !printBoxRef.current) return;
+    if (!active || !artboardRef.current) return;
 
-    const rect = printBoxRef.current.getBoundingClientRect();
+    const rect = artboardRef.current.getBoundingClientRect();
     active.changed = true;
 
     if (active.kind === "move") {
@@ -960,7 +877,6 @@ export function Studio2DEditor() {
       let nextX = Math.max(4, Math.min(96, Math.round(active.origX + dxPct)));
       let nextY = Math.max(4, Math.min(96, Math.round(active.origY + dyPct)));
 
-      // Smart center snap (Canva magnetic guides)
       const snappedX = Math.abs(nextX - 50) <= 2;
       const snappedY = Math.abs(nextY - 50) <= 2;
       if (snappedX) nextX = 50;
@@ -987,7 +903,10 @@ export function Studio2DEditor() {
         )
       );
       const nextScale = Number(
-        Math.max(0.2, Math.min(2.4, active.origScale * (currDist / startDist))).toFixed(2)
+        Math.max(
+          0.18,
+          Math.min(2.4, active.origScale * (currDist / startDist))
+        ).toFixed(2)
       );
       updateLayer(active.layerId, { scale: nextScale });
       return;
@@ -1002,7 +921,6 @@ export function Studio2DEditor() {
       let nextRot = Math.round(active.origRotation + deltaDeg);
       while (nextRot > 180) nextRot -= 360;
       while (nextRot < -180) nextRot += 360;
-      // Snap near 0°, 90°, -90°
       if (Math.abs(nextRot) <= 4) nextRot = 0;
       updateLayer(active.layerId, { rotation: nextRot });
     }
@@ -1016,73 +934,6 @@ export function Studio2DEditor() {
     }
     interactionRef.current = null;
     setSnapGuides({ x: false, y: false });
-  };
-
-  // Export & Cart actions
-  const handleDownloadMockup = async () => {
-    setBusyAction("mockup");
-    try {
-      const previewUrl = await renderMockupPreviewDataUrl(
-        designJson,
-        product,
-        colorVariant
-      );
-      downloadDataUrl(
-        previewUrl,
-        `mockup-${product.slug}-${sizeOption.code.toLowerCase()}.jpg`
-      );
-      setStatusMessage("Mockup de vista cliente descargado (preview_url).");
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleDownloadPrepress = async () => {
-    setBusyAction("prepress");
-    try {
-      const res = await renderPrepressAssetDataUrl(designJson, {
-        includeCropMarks: true,
-      });
-      downloadDataUrl(
-        res.dataUrl,
-        `preprensa-300dpi-${product.slug}-${sizeOption.code.toLowerCase()}.png`
-      );
-      setStatusMessage(
-        `Preprensa limpia exportada (${res.targetWidthPx}×${res.targetHeightPx} px @ 300 DPI — sin sombras de mockup).`
-      );
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleAddToCart = async () => {
-    setBusyAction("cart");
-    try {
-      const previewDataUrl = await renderMockupPreviewDataUrl(
-        designJson,
-        product,
-        colorVariant,
-        512
-      );
-      addItem({
-        skuId: product.id,
-        productName: product.name,
-        colorId: colorVariant.id,
-        colorName: colorVariant.name,
-        sizeCode: sizeOption.code,
-        sizeLabel: sizeOption.label,
-        fitNote: sizeOption.fitNote,
-        technique: colorVariant.recommendedTechnique,
-        baseUnitPriceCop: unitBaseWithSize,
-        quantity,
-        previewDataUrl,
-        designJson,
-        dpiLabel: dpiReport.label,
-      });
-      setStatusMessage("Diseño agregado al carrito con contrato design_json v1.");
-    } finally {
-      setBusyAction(null);
-    }
   };
 
   const filteredTemplates = useMemo(() => {
@@ -1159,260 +1010,1062 @@ export function Studio2DEditor() {
     );
   };
 
+  const railItems: Array<{
+    id: RailTool;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: "diseno", label: "Diseño", icon: LayoutGrid },
+    { id: "elementos", label: "Elementos", icon: Shapes },
+    { id: "texto", label: "Texto", icon: Type },
+    { id: "subidos", label: "Subidos", icon: UploadCloud },
+    { id: "ia", label: "IA Mágica", icon: Sparkles },
+    { id: "capas", label: "Capas", icon: Layers },
+  ];
+
+  const handleSelectRail = (id: RailTool) => {
+    if (activeRail === id && drawerOpen) {
+      setDrawerOpen(false);
+    } else {
+      setActiveRail(id);
+      setDrawerOpen(true);
+    }
+  };
+
   return (
-    <div className="mx-auto max-w-7xl px-3 py-5 sm:px-6 lg:px-8">
-      {/* TOP BAR: Blank Switcher + Undo/Redo + View Mode + DPI */}
-      <div className="mb-4 flex flex-col gap-3 rounded-2xl border border-zinc-200 bg-white p-3.5 shadow-xs lg:flex-row lg:items-center lg:justify-between">
-        {/* Blank Selector */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
-          {BLANK_PRODUCTS.map((b) => (
-            <button
-              key={b.id}
-              type="button"
-              onClick={() => handleSelectBlank(b.id)}
-              className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-                product.id === b.id
-                  ? "bg-zinc-950 text-white shadow-xs"
-                  : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200"
-              }`}
-            >
-              {b.shortName}
-            </button>
-          ))}
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-[#EBECF0]">
+      {/* CANVA SUITE SIGNATURE TOP HEADER BAR */}
+      <header className="z-30 flex h-14 shrink-0 items-center justify-between gap-2 bg-gradient-to-r from-[#00C4CC] via-[#5E3BEE] to-[#7D2AE8] px-3 text-white shadow-md sm:px-4">
+        {/* Left: Home + Title + Undo/Redo */}
+        <div className="flex items-center gap-2 min-w-0">
+          <Link
+            href="/"
+            title="Volver a la tienda Palomino Studio"
+            className="flex h-9 items-center gap-1.5 rounded-lg bg-white/15 px-2.5 text-xs font-bold text-white backdrop-blur transition hover:bg-white/25"
+          >
+            <Home className="h-4 w-4" />
+            <span className="hidden sm:inline">Inicio</span>
+          </Link>
+
+          <div className="hidden h-5 w-px bg-white/25 md:block" />
+
+          <input
+            type="text"
+            value={designTitle}
+            onChange={(e) => setDesignTitle(e.target.value)}
+            aria-label="Nombre de tu diseño"
+            className="hidden w-40 rounded-lg border border-transparent bg-white/10 px-2.5 py-1 text-xs font-bold text-white placeholder:text-white/70 focus:border-white/50 focus:bg-white/20 focus:outline-none md:block lg:w-52"
+          />
+
+          {step === "design" && (
+            <div className="flex items-center gap-0.5 rounded-lg bg-white/10 p-0.5">
+              <button
+                type="button"
+                disabled={pastHistory.length === 0}
+                onClick={handleUndo}
+                title="Deshacer (Ctrl+Z)"
+                aria-label="Deshacer"
+                className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-white/20 disabled:opacity-35"
+              >
+                <Undo2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                disabled={futureHistory.length === 0}
+                onClick={handleRedo}
+                title="Rehacer (Ctrl+Y)"
+                aria-label="Rehacer"
+                className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-white/20 disabled:opacity-35"
+              >
+                <Redo2 className="h-4 w-4" />
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Right Controls: Undo/Redo + Vista Cliente/Plantilla + DPI */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center rounded-xl border border-zinc-200 bg-zinc-50 p-1">
-            <button
-              type="button"
-              disabled={pastHistory.length === 0}
-              onClick={handleUndo}
-              title="Deshacer (Ctrl+Z)"
-              aria-label="Deshacer"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-700 hover:bg-white disabled:opacity-35"
-            >
-              <Undo2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={futureHistory.length === 0}
-              onClick={handleRedo}
-              title="Rehacer (Ctrl+Y)"
-              aria-label="Rehacer"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-700 hover:bg-white disabled:opacity-35"
-            >
-              <Redo2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="inline-flex rounded-xl border border-zinc-200 bg-zinc-100 p-1">
-            <button
-              type="button"
-              onClick={() => setViewMode("cliente")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                viewMode === "cliente"
-                  ? "bg-white text-zinc-950 shadow-xs"
-                  : "text-zinc-600 hover:text-zinc-950"
-              }`}
-            >
-              <Eye className="h-3.5 w-3.5 text-orange-600" />
-              Vista Cliente
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("plantilla")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                viewMode === "plantilla"
-                  ? "bg-zinc-950 text-white shadow-xs"
-                  : "text-zinc-600 hover:text-zinc-950"
-              }`}
-            >
-              <Grid className="h-3.5 w-3.5 text-sky-400" />
-              Preprensa
-            </button>
-          </div>
-
-          <div
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-mono text-[11px] font-bold ${
-              dpiReport.status === "optimo"
-                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                : dpiReport.status === "aceptable"
-                  ? "border-amber-200 bg-amber-50 text-amber-800"
-                  : "border-red-200 bg-red-50 text-red-800"
+        {/* Center: 2-Step Pill Switcher */}
+        <div className="hidden items-center rounded-full bg-black/20 p-1 backdrop-blur md:flex">
+          <button
+            type="button"
+            onClick={() => setStep("design")}
+            className={`rounded-full px-3.5 py-1 text-xs font-bold transition ${
+              step === "design"
+                ? "bg-white text-zinc-950 shadow-sm"
+                : "text-white/85 hover:text-white"
             }`}
           >
-            {dpiReport.status === "riesgo_pixelado" ? (
-              <AlertTriangle className="h-3.5 w-3.5" />
-            ) : (
-              <CheckCircle2 className="h-3.5 w-3.5" />
-            )}
-            {dpiReport.label}
-          </div>
+            1. Crear Diseño
+          </button>
+          <button
+            type="button"
+            onClick={handleProceedToProducts}
+            className={`rounded-full px-3.5 py-1 text-xs font-bold transition ${
+              step === "products"
+                ? "bg-white text-zinc-950 shadow-sm"
+                : "text-white/85 hover:text-white"
+            }`}
+          >
+            2. Elegir Camiseta / Mug / Buso
+          </button>
         </div>
-      </div>
 
-      {/* MAIN WORKBENCH */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* LEFT: Interactive Canva-Style 2D Canvas */}
-        <div className="lg:col-span-7">
-          <div className="rounded-3xl border border-zinc-200 bg-white p-3.5 shadow-sm sm:p-5">
-            {/* Contextual Floating Canva Toolbar for Selected Layer */}
-            <div className="mb-3 flex min-h-10 flex-wrap items-center justify-between gap-2 rounded-xl bg-zinc-50 px-3 py-1.5 text-xs">
-              {selectedLayer ? (
-                <>
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="rounded-md bg-orange-100 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-orange-800">
-                      {selectedLayer.type}
-                    </span>
-                    <span className="truncate font-bold text-zinc-900">
-                      {selectedLayer.name}
-                    </span>
+        {/* Right: Download PNG + Cart + Primary Step CTA */}
+        <div className="flex items-center gap-2">
+          {step === "design" && (
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handleQuickDownloadPng}
+              title="Descargar PNG transparente"
+              className="hidden h-9 items-center gap-1.5 rounded-lg bg-white/15 px-3 text-xs font-bold text-white hover:bg-white/25 sm:inline-flex"
+            >
+              <Download className="h-3.5 w-3.5" />
+              PNG
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={openCart}
+            aria-label="Abrir carrito"
+            className="relative flex h-9 w-9 items-center justify-center rounded-lg bg-white/15 text-white hover:bg-white/25"
+          >
+            <ShoppingBag className="h-4 w-4" />
+            {totalUnits > 0 && (
+              <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-orange-500 px-1 font-mono text-[10px] font-bold text-white">
+                {totalUnits}
+              </span>
+            )}
+          </button>
+
+          {step === "design" ? (
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handleProceedToProducts}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-3.5 text-xs font-extrabold text-zinc-950 shadow-sm transition hover:bg-zinc-100 disabled:opacity-60"
+            >
+              <span>
+                {busyAction === "render-artboard"
+                  ? "Preparando..."
+                  : "Elegir Producto"}
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 text-violet-700" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setStep("design")}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-3.5 text-xs font-extrabold text-zinc-950 shadow-sm hover:bg-zinc-100"
+            >
+              <ArrowLeft className="h-3.5 w-3.5 text-violet-700" />
+              Volver al Lienzo
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* BODY: STEP 1 (CANVA SUITE WORKSPACE) vs STEP 2 (APPLY TO PRODUCTS) */}
+      {step === "products" ? (
+        <ApplyToProductView
+          designTitle={designTitle}
+          layers={layers}
+          templateId={activeTemplateId}
+          aiMeta={aiMeta}
+          initialBlankId={initialBlank.id}
+          initialColorId={initialColorParam}
+          renderedArtDataUrl={renderedArtDataUrl}
+          onBackToCanvas={() => setStep("design")}
+        />
+      ) : (
+        <div className="relative flex flex-1 min-h-0 overflow-hidden">
+          {/* 1. FAR-LEFT CANVA DARK ICON RAIL (Desktop) */}
+          <aside className="hidden w-[74px] shrink-0 flex-col items-center gap-1 bg-[#18191B] py-3 text-zinc-400 lg:flex">
+            {railItems.map((item) => {
+              const Icon = item.icon;
+              const active = drawerOpen && activeRail === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectRail(item.id)}
+                  className={`flex w-14 flex-col items-center justify-center gap-1 rounded-xl py-2.5 text-[10px] font-semibold transition ${
+                    active
+                      ? "bg-[#252627] text-white"
+                      : "text-zinc-400 hover:bg-white/5 hover:text-white"
+                  }`}
+                >
+                  <Icon
+                    className={`h-5 w-5 ${active ? "text-cyan-400" : ""}`}
+                  />
+                  {item.label}
+                </button>
+              );
+            })}
+          </aside>
+
+          {/* 2. COLLAPSIBLE CANVA SIDE DRAWER (Desktop left / Mobile overlay sheet) */}
+          {drawerOpen && (
+            <aside className="absolute inset-x-0 bottom-14 z-20 flex max-h-[55vh] flex-col border-t border-zinc-200 bg-white shadow-2xl lg:static lg:max-h-none lg:w-[310px] lg:shrink-0 lg:border-r lg:border-t-0 lg:shadow-none">
+              <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3">
+                <h2 className="font-display text-sm font-bold text-zinc-950 capitalize">
+                  {railItems.find((r) => r.id === activeRail)?.label}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Cerrar panel lateral"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-950"
+                >
+                  <ChevronLeft className="hidden h-4 w-4 lg:block" />
+                  <X className="h-4 w-4 lg:hidden" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4">
+                {/* DRAWER: DISEÑO (PLANTILLAS) */}
+                {activeRail === "diseno" && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setTemplateFilter("all")}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                          templateFilter === "all"
+                            ? "bg-zinc-950 text-white"
+                            : "bg-zinc-100 text-zinc-700"
+                        }`}
+                      >
+                        Todas
+                      </button>
+                      {DESIGN_CATEGORIES.map((c) => (
+                        <button
+                          key={c.slug}
+                          type="button"
+                          onClick={() => setTemplateFilter(c.slug)}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                            templateFilter === c.slug
+                              ? "bg-zinc-950 text-white"
+                              : "bg-zinc-100 text-zinc-700"
+                          }`}
+                        >
+                          {c.shortName}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {filteredTemplates.map((tpl) => (
+                        <div
+                          key={tpl.id}
+                          className="overflow-hidden rounded-xl border border-zinc-200 bg-white transition hover:border-violet-500"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleApplyTemplate(tpl.id, false)}
+                            className="block w-full text-left"
+                          >
+                            <div className="aspect-square bg-zinc-100">
+                              <img
+                                src={tpl.artworkSrc}
+                                alt={tpl.title}
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
+                            <p className="truncate px-2 pt-1.5 text-[11px] font-bold text-zinc-900">
+                              {tpl.title}
+                            </p>
+                          </button>
+                          <div className="flex gap-1 p-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleApplyTemplate(tpl.id, false)}
+                              className="flex-1 rounded-md bg-zinc-950 py-1 text-[10px] font-bold text-white hover:bg-violet-600"
+                            >
+                              Usar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApplyTemplate(tpl.id, true)}
+                              className="rounded-md border border-zinc-300 px-2 py-1 text-[10px] font-bold text-zinc-700 hover:border-zinc-950"
+                            >
+                              + Capa
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1">
+                )}
+
+                {/* DRAWER: ELEMENTOS (FORMAS & STICKERS VECTORIALES) */}
+                {activeRail === "elementos" && (
+                  <div className="space-y-4">
+                    <p className="text-xs text-zinc-500">
+                      Toca cualquier sticker o forma vectorial para añadirlo al
+                      lienzo. Cambia sus colores en la barra superior.
+                    </p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {CANVA_SHAPE_PRESETS.map((shape) => (
+                        <button
+                          key={shape.kind}
+                          type="button"
+                          onClick={() => handleAddShape(shape)}
+                          className="group flex flex-col items-center rounded-xl border border-zinc-200 bg-zinc-50 p-2 text-center transition hover:border-violet-500 hover:bg-violet-50/40"
+                        >
+                          <img
+                            src={buildShapeDataUrl({
+                              shapeKind: shape.kind,
+                              fill: shape.defaultFill,
+                              stroke: shape.defaultStroke,
+                              strokeWidth: 6,
+                            })}
+                            alt={shape.name}
+                            className="h-11 w-11 object-contain transition group-hover:scale-110"
+                          />
+                          <span className="mt-1 line-clamp-1 text-[10px] font-bold text-zinc-800">
+                            {shape.name}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* DRAWER: TEXTO */}
+                {activeRail === "texto" && (
+                  <div className="space-y-3">
                     <button
                       type="button"
-                      onClick={() =>
-                        updateLayer(selectedLayer.id, { x: 50, y: 50 }, true)
-                      }
-                      title="Centrar en área imprimible"
-                      className="rounded-lg p-1.5 text-zinc-700 hover:bg-white hover:text-zinc-950"
+                      onClick={() => handleAddTextPreset(CANVA_TEXT_PRESETS[0])}
+                      className="w-full rounded-xl bg-violet-600 px-4 py-3 text-xs font-bold text-white shadow-sm hover:bg-violet-700"
                     >
-                      <AlignCenterHorizontal className="h-3.5 w-3.5" />
+                      + Añadir caja de texto
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => moveLayerOrder(selectedLayer.id, "up")}
-                      title="Traer al frente"
-                      className="rounded-lg p-1.5 text-zinc-700 hover:bg-white hover:text-zinc-950"
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => moveLayerOrder(selectedLayer.id, "down")}
-                      title="Enviar atrás"
-                      className="rounded-lg p-1.5 text-zinc-700 hover:bg-white hover:text-zinc-950"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => duplicateLayer(selectedLayer.id)}
-                      title="Duplicar capa"
-                      className="rounded-lg p-1.5 text-zinc-700 hover:bg-white hover:text-zinc-950"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateLayer(
-                          selectedLayer.id,
-                          { locked: !selectedLayer.locked },
-                          true
-                        )
-                      }
-                      title={selectedLayer.locked ? "Desbloquear" : "Bloquear capa"}
-                      className={`rounded-lg p-1.5 ${
-                        selectedLayer.locked
-                          ? "bg-amber-100 text-amber-800"
-                          : "text-zinc-700 hover:bg-white"
+                    <p className="pt-1 text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                      Estilos rápidos de tipografía
+                    </p>
+                    <div className="space-y-2">
+                      {CANVA_TEXT_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => handleAddTextPreset(preset)}
+                          className="w-full rounded-xl border border-zinc-200 bg-zinc-50 p-3 text-left transition hover:border-violet-500 hover:bg-white"
+                        >
+                          <p className="text-[10px] font-semibold text-zinc-500">
+                            {preset.label}
+                          </p>
+                          <p
+                            className={`mt-0.5 text-base text-zinc-950 ${
+                              FONT_CLASS_MAP[
+                                preset.patch.fontFamily ?? "display"
+                              ]
+                            }`}
+                          >
+                            {preset.sample}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* DRAWER: SUBIDOS */}
+                {activeRail === "subidos" && (
+                  <div className="space-y-4">
+                    <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-3 text-xs font-bold text-white shadow-sm transition hover:bg-violet-700">
+                      <ImagePlus className="h-4 w-4" />
+                      Subir archivos (PNG / JPG / WebP)
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        onChange={handleFileUploadLayer}
+                        className="hidden"
+                      />
+                    </label>
+                    <p className="text-[11px] text-zinc-500">
+                      Sube tus fotos, logos o memes. Luego usa{" "}
+                      <strong>Quitar fondo IA</strong> en la barra superior para
+                      recortarlos automáticamente.
+                    </p>
+
+                    {uploadedLibrary.length > 0 && (
+                      <div className="grid grid-cols-2 gap-2">
+                        {uploadedLibrary.map((up) => (
+                          <button
+                            key={up.id}
+                            type="button"
+                            onClick={() => addImageToCanvas(up)}
+                            className="group overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50 hover:border-violet-500"
+                          >
+                            <div className="aspect-square">
+                              <img
+                                src={up.src}
+                                alt={up.name}
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
+                            <p className="truncate px-2 py-1 text-[10px] font-bold text-zinc-700">
+                              {up.name}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* DRAWER: IA MÁGICA */}
+                {activeRail === "ia" && (
+                  <div className="space-y-3.5">
+                    <div
+                      className={`rounded-xl border p-3 text-xs ${
+                        aiEngineStatus?.configured
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-950"
+                          : "border-amber-200 bg-amber-50 text-amber-950"
                       }`}
                     >
-                      {selectedLayer.locked ? (
-                        <Lock className="h-3.5 w-3.5" />
-                      ) : (
-                        <Unlock className="h-3.5 w-3.5" />
-                      )}
-                    </button>
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold">
+                          {aiEngineStatus?.configured
+                            ? aiEngineStatus.label
+                            : "Cloudflare FLUX.2 (Gratis)"}
+                        </span>
+                        <span className="font-mono text-[10px] font-bold">
+                          {aiQuotaLeft}/10
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[10px] opacity-85">
+                        {aiEngineStatus?.configured
+                          ? aiEngineStatus.freeTierInfo
+                          : "Agrega CLOUDFLARE_ACCOUNT_ID y CLOUDFLARE_API_TOKEN en .env.local para activar 10k neurons/día gratis."}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-zinc-100 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setAiMode("generate")}
+                        className={`rounded-lg py-1.5 text-xs font-bold ${
+                          aiMode === "generate"
+                            ? "bg-white text-zinc-950 shadow-xs"
+                            : "text-zinc-600"
+                        }`}
+                      >
+                        Crear imagen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAiMode("edit")}
+                        className={`rounded-lg py-1.5 text-xs font-bold ${
+                          aiMode === "edit"
+                            ? "bg-zinc-950 text-white shadow-xs"
+                            : "text-zinc-600"
+                        }`}
+                      >
+                        Editar / Unir
+                      </button>
+                    </div>
+
+                    {aiMode === "edit" && (
+                      <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50 p-2.5">
+                        {primaryImageLayer && (
+                          <label className="flex cursor-pointer items-center gap-2 text-[11px] font-bold text-zinc-800">
+                            <input
+                              type="checkbox"
+                              checked={aiUseCanvasAsRef}
+                              onChange={(e) =>
+                                setAiUseCanvasAsRef(e.target.checked)
+                              }
+                              className="accent-violet-600"
+                            />
+                            Usar imagen actual (image0)
+                          </label>
+                        )}
+                        <div className="flex flex-wrap gap-1.5">
+                          {aiUploadedRefs.map((ref) => (
+                            <div
+                              key={ref.id}
+                              className="relative h-12 w-12 overflow-hidden rounded-lg border border-zinc-300"
+                            >
+                              <img
+                                src={ref.dataUrl}
+                                alt={ref.name}
+                                className="h-full w-full object-cover"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAiUploadedRefs((p) =>
+                                    p.filter((x) => x.id !== ref.id)
+                                  )
+                                }
+                                className="absolute right-0.5 top-0.5 rounded-full bg-black/80 p-0.5 text-white"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          ))}
+                          {aiUploadedRefs.length < 3 && (
+                            <label className="flex h-12 cursor-pointer items-center gap-1 rounded-lg border border-dashed border-zinc-400 bg-white px-2.5 text-[10px] font-bold text-zinc-700">
+                              <ImagePlus className="h-3.5 w-3.5 text-violet-600" />
+                              + Foto
+                              <input
+                                type="file"
+                                multiple
+                                accept="image/png,image/jpeg,image/webp"
+                                onChange={handleAiReferenceUpload}
+                                className="hidden"
+                              />
+                            </label>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {QUICK_EDIT_PROMPTS.slice(0, 2).map((chip) => (
+                            <button
+                              key={chip}
+                              type="button"
+                              onClick={() => setAiPrompt(chip)}
+                              className="rounded border border-zinc-200 bg-white px-2 py-1 text-left text-[9px] text-zinc-600 hover:border-violet-500"
+                            >
+                              {chip.slice(0, 38)}...
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <select
+                      value={aiStyle}
+                      onChange={(e) => {
+                        const next = e.target.value as AiStylePreset;
+                        setAiStyle(next);
+                        const found = AI_STYLE_PRESETS.find((p) => p.id === next);
+                        if (found && aiMode === "generate") {
+                          setAiPrompt(found.suggestedPrompt);
+                        }
+                      }}
+                      className="w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-xs font-bold text-zinc-900"
+                    >
+                      {AI_STYLE_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          Estilo: {p.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    <textarea
+                      rows={3}
+                      value={aiPrompt}
+                      onChange={(e) => setAiPrompt(e.target.value)}
+                      placeholder="Describe qué imagen crear o cómo editar..."
+                      className="w-full rounded-xl border border-zinc-300 bg-white p-2.5 text-xs text-zinc-900 focus:border-violet-600 focus:outline-none"
+                    />
+
+                    {aiError && (
+                      <div className="rounded-xl border border-red-200 bg-red-50 p-2.5 text-[11px] font-medium text-red-700">
+                        {aiError}
+                      </div>
+                    )}
+
                     <button
                       type="button"
-                      disabled={selectedLayer.locked}
-                      onClick={() => deleteLayer(selectedLayer.id)}
-                      title="Eliminar capa (Supr)"
-                      className="rounded-lg p-1.5 text-zinc-600 hover:bg-red-50 hover:text-red-600 disabled:opacity-35"
+                      disabled={aiLoading}
+                      onClick={handleGenerateAi}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 px-4 py-3 text-xs font-bold text-white shadow-sm hover:brightness-110 disabled:opacity-50"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Wand2 className="h-4 w-4" />
+                      {aiLoading
+                        ? "Generando con FLUX.2..."
+                        : aiMode === "edit"
+                          ? "Editar / Combinar con IA"
+                          : "Generar imagen con IA"}
                     </button>
+
+                    {aiHistory.length > 0 && (
+                      <div className="flex gap-2 overflow-x-auto pt-1">
+                        {aiHistory.map((h) => (
+                          <button
+                            key={h.id}
+                            type="button"
+                            onClick={() =>
+                              addImageToCanvas({
+                                name: "Variación IA",
+                                src: h.src,
+                                width: 1024,
+                                height: 1024,
+                              })
+                            }
+                            className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-zinc-300"
+                          >
+                            <img
+                              src={h.src}
+                              alt={h.prompt}
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* DRAWER: CAPAS (STACK MANAGER) */}
+                {activeRail === "capas" && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] text-zinc-500">
+                      Arrastra en el lienzo o reordena aquí el frente y fondo de
+                      cada elemento ({layers.length} capas).
+                    </p>
+                    {[...layers].reverse().map((layer) => {
+                      const active = selectedLayerId === layer.id;
+                      return (
+                        <div
+                          key={layer.id}
+                          onClick={() => setSelectedLayerId(layer.id)}
+                          className={`flex cursor-pointer items-center gap-2 rounded-xl border p-2 transition ${
+                            active
+                              ? "border-violet-600 bg-violet-50"
+                              : "border-zinc-200 bg-white hover:border-zinc-400"
+                          }`}
+                        >
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100">
+                            {layer.type === "image" ? (
+                              <img
+                                src={layer.src}
+                                alt={layer.name}
+                                className="h-full w-full object-cover"
+                              />
+                            ) : layer.type === "shape" ? (
+                              <img
+                                src={buildShapeDataUrl(layer)}
+                                alt={layer.name}
+                                className="h-6 w-6 object-contain"
+                              />
+                            ) : (
+                              <Type className="h-4 w-4 text-zinc-700" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-bold text-zinc-900">
+                              {layer.type === "text"
+                                ? layer.text || layer.name
+                                : layer.name}
+                            </p>
+                            <p className="font-mono text-[9px] uppercase text-zinc-500">
+                              {layer.type}
+                            </p>
+                          </div>
+                          <div
+                            className="flex items-center gap-0.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateLayer(
+                                  layer.id,
+                                  { visible: !layer.visible },
+                                  true
+                                )
+                              }
+                              className="rounded p-1 text-zinc-600 hover:bg-zinc-200"
+                            >
+                              {layer.visible ? (
+                                <Eye className="h-3.5 w-3.5" />
+                              ) : (
+                                <EyeOff className="h-3.5 w-3.5 opacity-40" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveLayerOrder(layer.id, "up")}
+                              className="rounded p-1 text-zinc-600 hover:bg-zinc-200"
+                            >
+                              <ArrowUp className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveLayerOrder(layer.id, "down")}
+                              className="rounded p-1 text-zinc-600 hover:bg-zinc-200"
+                            >
+                              <ArrowDown className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={layer.locked}
+                              onClick={() => deleteLayer(layer.id)}
+                              className="rounded p-1 text-zinc-500 hover:text-red-600 disabled:opacity-30"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </aside>
+          )}
+
+          {/* 3. CENTER CANVA WORKSPACE (CONTEXT BAR + ARTBOARD + BOTTOM BAR) */}
+          <div className="flex flex-1 min-w-0 flex-col overflow-hidden">
+            {/* CANVA CONTEXTUAL WHITE FORMATTING BAR */}
+            <div className="z-10 flex min-h-12 shrink-0 items-center gap-2 overflow-x-auto border-b border-zinc-200 bg-white px-3 py-1.5 text-xs shadow-2xs">
+              {selectedLayer?.type === "image" && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => handleRemoveBgAi(selectedLayer)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-violet-700 disabled:opacity-60"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {busyAction === "bg-ai"
+                      ? `Quitando fondo (${bgAiProgress}%)...`
+                      : "Quitar fondo IA"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => handleRemoveWhiteBg(selectedLayer)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100"
+                  >
+                    <Eraser className="h-3 w-3 text-orange-600" />
+                    Sin blanco
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => handleRemoveDarkBg(selectedLayer)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100"
+                  >
+                    <Eraser className="h-3 w-3 text-zinc-700" />
+                    Sin negro
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => handleStickerOutline(selectedLayer)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100"
+                  >
+                    <Wand2 className="h-3 w-3 text-sky-600" />
+                    + Sticker
+                  </button>
+
+                  <div className="h-5 w-px shrink-0 bg-zinc-200" />
+
+                  <select
+                    aria-label="Recorte en forma"
+                    value={selectedLayer.maskShape ?? "none"}
+                    onChange={(e) =>
+                      updateLayer(
+                        selectedLayer.id,
+                        { maskShape: e.target.value as ImageMaskShape },
+                        true
+                      )
+                    }
+                    className="shrink-0 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-zinc-800"
+                  >
+                    {IMAGE_MASK_PRESETS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        Forma: {m.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="Filtro rápido"
+                    defaultValue=""
+                    onChange={(e) => {
+                      const preset = IMAGE_FILTER_PRESETS.find(
+                        (f) => f.id === e.target.value
+                      );
+                      if (preset) {
+                        updateLayer(selectedLayer.id, preset.values, true);
+                      }
+                    }}
+                    className="shrink-0 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-zinc-800"
+                  >
+                    <option value="" disabled>
+                      Filtros
+                    </option>
+                    {IMAGE_FILTER_PRESETS.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateLayer(
+                        selectedLayer.id,
+                        { flipX: !selectedLayer.flipX },
+                        true
+                      )
+                    }
+                    title="Voltear horizontal"
+                    className="shrink-0 rounded-lg p-1.5 text-zinc-700 hover:bg-zinc-100"
+                  >
+                    <FlipHorizontal2 className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateLayer(
+                        selectedLayer.id,
+                        { flipY: !selectedLayer.flipY },
+                        true
+                      )
+                    }
+                    title="Voltear vertical"
+                    className="shrink-0 rounded-lg p-1.5 text-zinc-700 hover:bg-zinc-100"
+                  >
+                    <FlipVertical2 className="h-4 w-4" />
+                  </button>
+                </>
+              )}
+
+              {selectedLayer?.type === "text" && (
+                <>
+                  <input
+                    type="text"
+                    value={selectedLayer.text}
+                    onChange={(e) =>
+                      updateLayer(selectedLayer.id, { text: e.target.value })
+                    }
+                    className="w-40 shrink-0 rounded-lg border border-zinc-300 px-2.5 py-1 text-xs font-bold text-zinc-900 focus:border-violet-600 focus:outline-none sm:w-52"
+                  />
+                  <select
+                    value={selectedLayer.fontFamily}
+                    onChange={(e) =>
+                      updateLayer(
+                        selectedLayer.id,
+                        {
+                          fontFamily: e.target
+                            .value as TextLayer["fontFamily"],
+                        },
+                        true
+                      )
+                    }
+                    className="shrink-0 rounded-lg border border-zinc-200 px-2 py-1 text-[11px] font-semibold"
+                  >
+                    <option value="display">Editorial</option>
+                    <option value="street">Streetwear</option>
+                    <option value="serif">Serif</option>
+                    <option value="mono">JDM Mono</option>
+                    <option value="sans">Sans</option>
+                  </select>
+                  <input
+                    type="color"
+                    value={selectedLayer.color}
+                    onChange={(e) =>
+                      updateLayer(selectedLayer.id, { color: e.target.value })
+                    }
+                    title="Color del texto"
+                    className="h-7 w-7 shrink-0 cursor-pointer rounded border border-zinc-300"
+                  />
+                  <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 px-2 py-1">
+                    <span className="text-[10px] font-semibold text-zinc-500">
+                      Curva
+                    </span>
+                    <input
+                      type="range"
+                      min={-80}
+                      max={80}
+                      value={selectedLayer.curveAmount}
+                      onChange={(e) =>
+                        updateLayer(selectedLayer.id, {
+                          curveAmount: Number(e.target.value),
+                        })
+                      }
+                      className="w-20 accent-violet-600"
+                    />
                   </div>
                 </>
-              ) : (
-                <div className="flex w-full items-center justify-between text-zinc-500">
-                  <span className="font-display font-bold text-zinc-900">
-                    {product.name} · Talla {sizeOption.label}
+              )}
+
+              {selectedLayer?.type === "shape" && (
+                <>
+                  <span className="shrink-0 text-[11px] font-semibold text-zinc-500">
+                    Relleno:
                   </span>
-                  <span className="font-mono text-[11px]">
-                    Toca cualquier capa para mover, rotar o redimensionar
+                  <div className="flex shrink-0 items-center gap-1">
+                    {SWATCH_COLORS.slice(0, 6).map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() =>
+                          updateLayer(selectedLayer.id, { fill: hex }, true)
+                        }
+                        className="h-5 w-5 rounded-full border border-zinc-300"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={selectedLayer.fill}
+                      onChange={(e) =>
+                        updateLayer(selectedLayer.id, { fill: e.target.value })
+                      }
+                      className="h-6 w-7 cursor-pointer rounded border border-zinc-300"
+                    />
+                  </div>
+                  <div className="h-5 w-px shrink-0 bg-zinc-200" />
+                  <span className="shrink-0 text-[11px] font-semibold text-zinc-500">
+                    Borde:
                   </span>
+                  <input
+                    type="color"
+                    value={selectedLayer.stroke}
+                    onChange={(e) =>
+                      updateLayer(selectedLayer.id, { stroke: e.target.value })
+                    }
+                    className="h-6 w-7 shrink-0 cursor-pointer rounded border border-zinc-300"
+                  />
+                  <input
+                    type="range"
+                    min={0}
+                    max={14}
+                    value={selectedLayer.strokeWidth}
+                    onChange={(e) =>
+                      updateLayer(selectedLayer.id, {
+                        strokeWidth: Number(e.target.value),
+                      })
+                    }
+                    className="w-16 shrink-0 accent-violet-600"
+                  />
+                </>
+              )}
+
+              {!selectedLayer && (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-bold text-zinc-600">
+                    Fondo del lienzo:
+                  </span>
+                  {(
+                    [
+                      { id: "white", label: "Blanco" },
+                      { id: "transparent", label: "Transparente" },
+                      { id: "dark", label: "Oscuro (Prenda negra)" },
+                    ] as const
+                  ).map((bg) => (
+                    <button
+                      key={bg.id}
+                      type="button"
+                      onClick={() => setCanvasBg(bg.id)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                        canvasBg === bg.id
+                          ? "border-violet-600 bg-violet-50 text-violet-800"
+                          : "border-zinc-200 text-zinc-600 hover:bg-zinc-50"
+                      }`}
+                    >
+                      {bg.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Common Right-Side Position Actions when a Layer is Selected */}
+              {selectedLayer && (
+                <div className="ml-auto flex shrink-0 items-center gap-1 border-l border-zinc-200 pl-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateLayer(selectedLayer.id, { x: 50, y: 50 }, true)
+                    }
+                    title="Centrar"
+                    className="rounded-lg p-1.5 text-zinc-700 hover:bg-zinc-100"
+                  >
+                    <AlignCenterHorizontal className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveLayerOrder(selectedLayer.id, "up")}
+                    title="Subir capa"
+                    className="rounded-lg p-1.5 text-zinc-700 hover:bg-zinc-100"
+                  >
+                    <ArrowUp className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveLayerOrder(selectedLayer.id, "down")}
+                    title="Bajar capa"
+                    className="rounded-lg p-1.5 text-zinc-700 hover:bg-zinc-100"
+                  >
+                    <ArrowDown className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => duplicateLayer(selectedLayer.id)}
+                    title="Duplicar"
+                    className="rounded-lg p-1.5 text-zinc-700 hover:bg-zinc-100"
+                  >
+                    <Copy className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateLayer(
+                        selectedLayer.id,
+                        { locked: !selectedLayer.locked },
+                        true
+                      )
+                    }
+                    title="Bloquear"
+                    className={`rounded-lg p-1.5 ${
+                      selectedLayer.locked
+                        ? "bg-amber-100 text-amber-800"
+                        : "text-zinc-700 hover:bg-zinc-100"
+                    }`}
+                  >
+                    {selectedLayer.locked ? (
+                      <Lock className="h-4 w-4" />
+                    ) : (
+                      <Unlock className="h-4 w-4" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedLayer.locked}
+                    onClick={() => deleteLayer(selectedLayer.id)}
+                    title="Eliminar"
+                    className="rounded-lg p-1.5 text-zinc-600 hover:bg-red-50 hover:text-red-600 disabled:opacity-35"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
                 </div>
               )}
             </div>
 
-            {/* Interactive Canvas Stage */}
+            {/* CANVA DESK & CENTERED ARTBOARD */}
             <div
               onPointerDown={() => setSelectedLayerId(null)}
-              className={`relative aspect-square w-full overflow-hidden rounded-2xl border ${
-                viewMode === "plantilla"
-                  ? "border-sky-300 bg-slate-950"
-                  : "border-zinc-200 bg-[#F3F4F6]"
-              }`}
+              className="relative flex flex-1 items-center justify-center overflow-auto p-6 sm:p-10"
             >
-              {viewMode === "cliente" ? (
-                <img
-                  src={colorVariant.blankImage}
-                  alt={product.name}
-                  className="h-full w-full object-cover select-none pointer-events-none"
-                />
-              ) : (
-                <div
-                  className="h-full w-full"
-                  style={{
-                    backgroundImage:
-                      "linear-gradient(to right, rgba(56,189,248,0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(56,189,248,0.12) 1px, transparent 1px)",
-                    backgroundSize: "24px 24px",
-                  }}
-                >
-                  <div className="absolute left-3 top-3 rounded-lg bg-sky-500/20 px-2.5 py-1 font-mono text-[10px] font-bold text-sky-300">
-                    PREPRENSA LIMPIA · {prepressDims.widthPx} ×{" "}
-                    {prepressDims.heightPx} PX @ 300 DPI
-                  </div>
-                  <div className="absolute bottom-3 left-3 flex flex-wrap gap-2 font-mono text-[10px]">
-                    <span className="rounded bg-red-500/20 px-2 py-0.5 text-red-300">
-                      — Sangrado {printSpec.bleedMm} mm
-                    </span>
-                    <span className="rounded bg-sky-500/20 px-2 py-0.5 text-sky-300">
-                      --- Zona segura {printSpec.safeMarginMm} mm
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {/* Printable Zone Container */}
               <div
-                ref={printBoxRef}
+                ref={artboardRef}
                 onPointerMove={handleStagePointerMove}
                 onPointerUp={handleStagePointerUp}
-                className={`absolute overflow-hidden transition-colors ${
-                  viewMode === "plantilla"
-                    ? "inset-[12%] border-2 border-red-400/90 bg-white/95 shadow-2xl"
-                    : "border border-dashed border-orange-500/50 hover:border-orange-600"
+                className={`relative w-full max-w-[460px] overflow-hidden rounded-sm shadow-2xl ring-1 ring-black/10 transition-transform ${
+                  RATIO_META[artboardRatio].aspectClass
+                } ${
+                  canvasBg === "white"
+                    ? "bg-white"
+                    : canvasBg === "dark"
+                      ? "bg-[#141416]"
+                      : "bg-checkerboard"
                 }`}
-                style={
-                  viewMode === "cliente"
-                    ? {
-                        left: `${product.mockupPrintBox.leftPct}%`,
-                        top: `${product.mockupPrintBox.topPct}%`,
-                        width: `${product.mockupPrintBox.widthPct}%`,
-                        height: `${product.mockupPrintBox.heightPct}%`,
-                        borderRadius: product.mockupPrintBox.borderRadiusPct
-                          ? `${product.mockupPrintBox.borderRadiusPct}%`
-                          : undefined,
-                      }
-                    : undefined
-                }
+                style={{
+                  transform: `scale(${zoomPct / 100})`,
+                }}
               >
-                {/* Canva Magnetic Center Snap Guides */}
+                {/* Magnetic Center Snap Guides */}
                 {snapGuides.x && (
                   <div className="pointer-events-none absolute bottom-0 left-1/2 top-0 z-30 w-px -translate-x-1/2 bg-fuchsia-500" />
                 )}
@@ -1420,65 +2073,34 @@ export function Studio2DEditor() {
                   <div className="pointer-events-none absolute left-0 right-0 top-1/2 z-30 h-px -translate-y-1/2 bg-fuchsia-500" />
                 )}
 
-                {/* Safe Margin Guide in Plantilla mode */}
-                {viewMode === "plantilla" && (
-                  <div className="pointer-events-none absolute inset-4 border border-dashed border-sky-500/80">
-                    <span className="absolute -top-4 left-1 font-mono text-[9px] font-bold text-sky-700">
-                      ÁREA SEGURA ({printSpec.widthMm} × {printSpec.heightMm} mm)
-                    </span>
-                  </div>
-                )}
-
-                {/* Handle Exclusion Zone Warning for Mug 11 oz */}
-                {product.mockupPrintBox.handleWarningSide === "right" &&
-                  viewMode === "plantilla" && (
-                    <div className="pointer-events-none absolute bottom-0 right-0 top-0 flex w-7 items-center justify-center border-l border-amber-500 bg-amber-400/25">
-                      <span className="-rotate-90 whitespace-nowrap font-mono text-[9px] font-bold text-amber-900">
-                        ZONA ASA · 15 MM
-                      </span>
-                    </div>
-                  )}
-
-                {/* ALL DESIGN LAYERS IN Z-ORDER */}
+                {/* ALL LAYERS */}
                 {layers.map((layer) => {
                   if (!layer.visible) return null;
                   const isSelected = selectedLayerId === layer.id;
 
-                  const baseBoxStyle: React.CSSProperties =
+                  const styleBox: React.CSSProperties =
                     layer.type === "image"
                       ? {
                           left: `${layer.x}%`,
                           top: `${layer.y}%`,
-                          width: `${86 * layer.scale}%`,
-                          height: `${86 * layer.scale}%`,
+                          width: `${82 * layer.scale}%`,
+                          height: `${82 * layer.scale}%`,
                           transform: `translate(-50%, -50%) rotate(${layer.rotation}deg)`,
                           opacity: layer.opacity,
-                          mixBlendMode:
-                            viewMode === "plantilla"
-                              ? "normal"
-                              : colorVariant.isDarkBlank
-                                ? "normal"
-                                : layer.blendMode,
                         }
                       : layer.type === "shape"
                         ? {
                             left: `${layer.x}%`,
                             top: `${layer.y}%`,
-                            width: `${65 * layer.scale}%`,
-                            height: `${65 * layer.scale}%`,
+                            width: `${58 * layer.scale}%`,
+                            height: `${58 * layer.scale}%`,
                             transform: `translate(-50%, -50%) rotate(${layer.rotation}deg)`,
                             opacity: layer.opacity,
-                            mixBlendMode:
-                              viewMode === "plantilla"
-                                ? "normal"
-                                : colorVariant.isDarkBlank
-                                  ? "normal"
-                                  : "multiply",
                           }
                         : {
                             left: `${layer.x}%`,
                             top: `${layer.y}%`,
-                            width: "92%",
+                            width: "90%",
                             transform: `translate(-50%, -50%) rotate(${layer.rotation}deg)`,
                           };
 
@@ -1492,10 +2114,10 @@ export function Studio2DEditor() {
                           : "cursor-grab active:cursor-grabbing"
                       } ${
                         isSelected
-                          ? "z-20 ring-2 ring-sky-500 ring-offset-1 ring-offset-transparent"
+                          ? "z-20 ring-2 ring-violet-500 ring-offset-1 ring-offset-transparent"
                           : ""
                       }`}
-                      style={baseBoxStyle}
+                      style={styleBox}
                     >
                       {layer.type === "image" && (
                         <img
@@ -1524,22 +2146,19 @@ export function Studio2DEditor() {
 
                       {layer.type === "text" && renderLiveTextSvg(layer)}
 
-                      {/* Direct Canva Resize & Rotate Handles on Selected Unlocked Layer */}
+                      {/* Direct Canva Handles */}
                       {isSelected && !layer.locked && (
                         <>
-                          {/* Top Rotate Handle */}
                           <button
                             type="button"
                             aria-label="Rotar capa"
                             onPointerDown={(e) =>
                               startInteraction(e, layer, "rotate")
                             }
-                            className="absolute -top-6 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-alias items-center justify-center rounded-full border border-sky-500 bg-white text-sky-600 shadow-sm hover:bg-sky-500 hover:text-white"
+                            className="absolute -top-7 left-1/2 flex h-6 w-6 -translate-x-1/2 cursor-alias items-center justify-center rounded-full border border-violet-500 bg-white text-violet-700 shadow hover:bg-violet-600 hover:text-white"
                           >
                             <RotateCw className="h-3 w-3" />
                           </button>
-
-                          {/* Bottom-Right Resize Handle */}
                           <div
                             role="slider"
                             aria-label="Redimensionar capa"
@@ -1547,1368 +2166,114 @@ export function Studio2DEditor() {
                             onPointerDown={(e) =>
                               startInteraction(e, layer, "resize")
                             }
-                            className="absolute -bottom-2 -right-2 h-4 w-4 cursor-nwse-resize rounded-full border-2 border-white bg-sky-500 shadow-md hover:scale-125"
+                            className="absolute -bottom-2 -right-2 h-4 w-4 cursor-nwse-resize rounded-full border-2 border-white bg-violet-600 shadow-md hover:scale-125"
                           />
                         </>
                       )}
                     </div>
                   );
                 })}
-
-                {/* Cylindrical lighting reflection in Vista Cliente */}
-                {viewMode === "cliente" &&
-                  product.mockupPrintBox.cylindricalCurve && (
-                    <div
-                      className="pointer-events-none absolute inset-0 z-30"
-                      style={{
-                        background:
-                          "linear-gradient(90deg, rgba(0,0,0,0.14) 0%, rgba(255,255,255,0.22) 18%, rgba(255,255,255,0.02) 52%, rgba(0,0,0,0.18) 100%)",
-                      }}
-                    />
-                  )}
               </div>
+
+              {/* Toast Feedback Pill */}
+              {toastMessage && (
+                <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-zinc-950/90 px-4 py-1.5 text-[11px] font-semibold text-white shadow-lg backdrop-blur">
+                  {toastMessage}
+                </div>
+              )}
             </div>
 
-            {/* Bottom Swatches + Size Guide */}
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            {/* CANVA BOTTOM FOOTER BAR (Ratio, Zoom, Quick Step 2 CTA) */}
+            <div className="hidden h-11 shrink-0 items-center justify-between border-t border-zinc-200 bg-white px-4 text-xs lg:flex">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-zinc-500">
-                  Color base:
+                <span className="font-mono text-[11px] text-zinc-500">
+                  Formato:
                 </span>
-                {product.colors.map((c) => (
+                {(["1:1", "3:4", "2:1"] as const).map((r) => (
                   <button
-                    key={c.id}
+                    key={r}
                     type="button"
-                    onClick={() => setColorId(c.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
-                      colorVariant.id === c.id
-                        ? "border-zinc-950 bg-zinc-950 text-white"
-                        : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-400"
+                    onClick={() => setArtboardRatio(r)}
+                    className={`rounded-md px-2 py-1 font-mono text-[11px] font-bold ${
+                      artboardRatio === r
+                        ? "bg-zinc-950 text-white"
+                        : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
                     }`}
                   >
-                    <span
-                      className="h-3 w-3 rounded-full border border-zinc-400/50"
-                      style={{ backgroundColor: c.hex }}
-                    />
-                    {c.name}
+                    {r}
                   </button>
                 ))}
+                <span className="ml-2 font-mono text-[11px] text-zinc-400">
+                  {layers.length} capas · 300 DPI
+                </span>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setSizeGuideOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs font-semibold text-zinc-800 hover:border-zinc-950"
-              >
-                <Ruler className="h-3.5 w-3.5 text-orange-600" />
-                Guía de Tallas ({printSpec.widthMm / 10}×{printSpec.heightMm / 10}{" "}
-                cm)
-              </button>
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setZoomPct((z) => Math.max(60, z - 10))}
+                    aria-label="Alejar"
+                    className="rounded p-1 text-zinc-600 hover:bg-zinc-100"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <input
+                    type="range"
+                    min={60}
+                    max={140}
+                    value={zoomPct}
+                    onChange={(e) => setZoomPct(Number(e.target.value))}
+                    className="w-24 accent-violet-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setZoomPct((z) => Math.min(140, z + 10))}
+                    aria-label="Acercar"
+                    className="rounded p-1 text-zinc-600 hover:bg-zinc-100"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="w-10 font-mono text-[11px] font-bold text-zinc-700">
+                    {zoomPct}%
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={handleProceedToProducts}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-violet-700"
+                >
+                  Probar en Camisetas / Mugs
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
-            {statusMessage && (
-              <div className="mt-3 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-xs font-medium text-zinc-700">
-                {statusMessage}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* RIGHT: 5-Tab Canva Studio Panel */}
-        <div className="lg:col-span-5">
-          <div className="flex flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-sm">
-            {/* Tabs Header */}
-            <div className="grid grid-cols-5 border-b border-zinc-200 bg-zinc-50 p-1.5">
-              {[
-                { id: "elementos" as const, label: "Elementos", icon: Shapes },
-                { id: "editar" as const, label: "Capas", icon: SlidersHorizontal },
-                { id: "plantillas" as const, label: "Plantillas", icon: Layers },
-                { id: "ia" as const, label: "IA", icon: Sparkles },
-                { id: "pedido" as const, label: "Talla", icon: ShoppingBag },
-              ].map((tab) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
+            {/* MOBILE BOTTOM CANVA ICON RAIL */}
+            <nav className="z-30 flex h-14 shrink-0 items-center justify-around border-t border-zinc-200 bg-[#18191B] px-1 text-zinc-400 lg:hidden">
+              {railItems.map((item) => {
+                const Icon = item.icon;
+                const active = drawerOpen && activeRail === item.id;
                 return (
                   <button
-                    key={tab.id}
+                    key={item.id}
                     type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[10px] font-bold transition ${
-                      active
-                        ? "bg-white text-zinc-950 shadow-xs"
-                        : "text-zinc-500 hover:text-zinc-900"
+                    onClick={() => handleSelectRail(item.id)}
+                    className={`flex flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1.5 text-[10px] font-semibold ${
+                      active ? "text-cyan-400" : "text-zinc-400"
                     }`}
                   >
-                    <Icon
-                      className={`h-4 w-4 ${
-                        active ? "text-orange-600" : "text-zinc-400"
-                      }`}
-                    />
-                    {tab.label}
+                    <Icon className="h-4 w-4" />
+                    {item.label}
                   </button>
                 );
               })}
-            </div>
-
-            {/* Panel Content */}
-            <div className="max-h-[680px] overflow-y-auto p-5">
-              {/* TAB 1: ELEMENTOS TIPO CANVA (SUBIR, TEXTOS, STICKERS/FORMAS) */}
-              {activeTab === "elementos" && (
-                <div className="space-y-5">
-                  {/* Upload Image as New Layer */}
-                  <div>
-                    <p className="text-xs font-bold uppercase tracking-wider text-zinc-800">
-                      1. Sube tus imágenes (Multi-capa)
-                    </p>
-                    <label className="mt-2 flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-zinc-300 bg-zinc-50 px-4 py-3.5 text-xs font-bold text-zinc-900 transition hover:border-orange-500 hover:bg-orange-50/40">
-                      <ImagePlus className="h-4 w-4 text-orange-600" />
-                      Agregar foto / logo PNG o JPG al lienzo
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                        onChange={(e) => handleFileUploadLayer(e, false)}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-
-                  {/* Quick Text Presets */}
-                  <div>
-                    <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-zinc-800">
-                      <Type className="h-3.5 w-3.5 text-orange-600" />
-                      2. Agregar texto estilizado
-                    </p>
-                    <div className="mt-2 grid grid-cols-2 gap-2">
-                      {CANVA_TEXT_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => handleAddTextPreset(preset)}
-                          className="rounded-xl border border-zinc-200 bg-white p-2.5 text-left transition hover:border-zinc-950 hover:shadow-xs"
-                        >
-                          <p className="text-[10px] font-semibold text-zinc-500">
-                            + {preset.label}
-                          </p>
-                          <p
-                            className={`mt-0.5 truncate text-xs text-zinc-950 ${
-                              FONT_CLASS_MAP[
-                                preset.patch.fontFamily ?? "display"
-                              ]
-                            }`}
-                          >
-                            {preset.sample}
-                          </p>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Vector Shapes & Stickers Library */}
-                  <div>
-                    <p className="text-xs font-bold uppercase tracking-wider text-zinc-800">
-                      3. Stickers, Escudos y Formas Vectoriales (300 DPI)
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-zinc-500">
-                      Haz clic en cualquier elemento para añadirlo al lienzo y editar sus colores.
-                    </p>
-                    <div className="mt-2.5 grid grid-cols-3 gap-2">
-                      {CANVA_SHAPE_PRESETS.map((shape) => (
-                        <button
-                          key={shape.kind}
-                          type="button"
-                          onClick={() => handleAddShape(shape)}
-                          className="group flex flex-col items-center rounded-xl border border-zinc-200 bg-zinc-50/70 p-2.5 text-center transition hover:border-zinc-950 hover:bg-white"
-                        >
-                          <img
-                            src={buildShapeDataUrl({
-                              shapeKind: shape.kind,
-                              fill: shape.defaultFill,
-                              stroke: shape.defaultStroke,
-                              strokeWidth: 6,
-                            })}
-                            alt={shape.name}
-                            className="h-11 w-11 object-contain transition group-hover:scale-110"
-                          />
-                          <span className="mt-1.5 line-clamp-1 text-[10px] font-bold text-zinc-800">
-                            {shape.name}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 2: EDITOR DE CAPA SELECCIONADA + GESTOR DE CAPAS */}
-              {activeTab === "editar" && (
-                <div className="space-y-5">
-                  {/* Selected Layer Properties Inspector */}
-                  {selectedLayer ? (
-                    <div className="rounded-2xl border border-zinc-200 bg-zinc-50/80 p-4 space-y-4">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-900">
-                          Propiedades · {selectedLayer.name}
-                        </h3>
-                        <span className="rounded bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-white">
-                          {selectedLayer.type}
-                        </span>
-                      </div>
-
-                      {/* IMAGE INSPECTOR */}
-                      {selectedLayer.type === "image" && (
-                        <div className="space-y-3">
-                          {/* Primary AI Background Removal (Free in-browser ONNX) */}
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() => handleRemoveBgAi(selectedLayer)}
-                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-orange-600 px-3 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-orange-700 disabled:opacity-60"
-                          >
-                            <Sparkles className="h-4 w-4" />
-                            {busyAction === "bg-ai"
-                              ? `Quitando fondo con IA (${bgAiProgress}%)...`
-                              : "Quitar fondo con IA (Cualquier foto · Gratis)"}
-                          </button>
-
-                          {busyAction === "bg-ai" && (
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200">
-                              <div
-                                className="h-full bg-orange-600 transition-all duration-300"
-                                style={{ width: `${Math.max(8, bgAiProgress)}%` }}
-                              />
-                            </div>
-                          )}
-
-                          {/* Fast 1-click Chroma & Sticker tools */}
-                          <div className="grid grid-cols-3 gap-1.5">
-                            <button
-                              type="button"
-                              disabled={busyAction !== null}
-                              onClick={() => handleRemoveWhiteBg(selectedLayer)}
-                              className="inline-flex items-center justify-center gap-1 rounded-xl border border-zinc-300 bg-white px-2 py-2 text-[10px] font-bold text-zinc-900 hover:border-zinc-950 disabled:opacity-50"
-                            >
-                              <Eraser className="h-3 w-3 text-orange-600" />
-                              Sin blanco
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyAction !== null}
-                              onClick={() => handleRemoveDarkBg(selectedLayer)}
-                              className="inline-flex items-center justify-center gap-1 rounded-xl border border-zinc-300 bg-white px-2 py-2 text-[10px] font-bold text-zinc-900 hover:border-zinc-950 disabled:opacity-50"
-                            >
-                              <Eraser className="h-3 w-3 text-zinc-700" />
-                              Sin negro
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyAction !== null}
-                              onClick={() => handleStickerOutline(selectedLayer)}
-                              className="inline-flex items-center justify-center gap-1 rounded-xl border border-zinc-300 bg-white px-2 py-2 text-[10px] font-bold text-zinc-900 hover:border-zinc-950 disabled:opacity-50"
-                            >
-                              <Wand2 className="h-3 w-3 text-sky-600" />
-                              + Sticker
-                            </button>
-                          </div>
-
-                          {/* Shape Masking / Crop */}
-                          <div>
-                            <span className="text-[11px] font-semibold text-zinc-600">
-                              Recorte en forma (Máscara)
-                            </span>
-                            <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-                              {IMAGE_MASK_PRESETS.map((m) => (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  onClick={() =>
-                                    updateLayer(
-                                      selectedLayer.id,
-                                      { maskShape: m.id },
-                                      true
-                                    )
-                                  }
-                                  className={`rounded-lg border px-2 py-1.5 text-[10px] font-bold transition ${
-                                    (selectedLayer.maskShape ?? "none") === m.id
-                                      ? "border-zinc-950 bg-zinc-950 text-white"
-                                      : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-400"
-                                  }`}
-                                >
-                                  {m.label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          {/* 1-Click Color Filter Presets */}
-                          <div>
-                            <span className="text-[11px] font-semibold text-zinc-600">
-                              Filtros rápidos de estampado
-                            </span>
-                            <div className="mt-1.5 flex flex-wrap gap-1.5">
-                              {IMAGE_FILTER_PRESETS.map((preset) => (
-                                <button
-                                  key={preset.id}
-                                  type="button"
-                                  onClick={() =>
-                                    updateLayer(
-                                      selectedLayer.id,
-                                      preset.values,
-                                      true
-                                    )
-                                  }
-                                  className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[10px] font-bold text-zinc-700 hover:border-zinc-950 hover:text-zinc-950"
-                                >
-                                  {preset.label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-3 gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateLayer(
-                                  selectedLayer.id,
-                                  { flipX: !selectedLayer.flipX },
-                                  true
-                                )
-                              }
-                              className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-semibold ${
-                                selectedLayer.flipX
-                                  ? "border-zinc-950 bg-zinc-950 text-white"
-                                  : "border-zinc-200 bg-white text-zinc-700"
-                              }`}
-                            >
-                              <FlipHorizontal2 className="h-3.5 w-3.5" />
-                              Voltear H
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateLayer(
-                                  selectedLayer.id,
-                                  { flipY: !selectedLayer.flipY },
-                                  true
-                                )
-                              }
-                              className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-semibold ${
-                                selectedLayer.flipY
-                                  ? "border-zinc-950 bg-zinc-950 text-white"
-                                  : "border-zinc-200 bg-white text-zinc-700"
-                              }`}
-                            >
-                              <FlipVertical2 className="h-3.5 w-3.5" />
-                              Voltear V
-                            </button>
-                            <label className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-zinc-700 hover:border-zinc-950">
-                              <ImagePlus className="h-3.5 w-3.5" />
-                              Cambiar
-                              <input
-                                type="file"
-                                accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                                onChange={(e) => handleFileUploadLayer(e, true)}
-                                className="hidden"
-                              />
-                            </label>
-                          </div>
-
-                          {/* Image Filters (Brightness, Contrast, Saturation) */}
-                          <div className="grid grid-cols-3 gap-2 pt-1">
-                            <div>
-                              <span className="text-[10px] font-semibold text-zinc-600">
-                                Brillo {selectedLayer.brightness}%
-                              </span>
-                              <input
-                                type="range"
-                                min={60}
-                                max={150}
-                                value={selectedLayer.brightness}
-                                onChange={(e) =>
-                                  updateLayer(selectedLayer.id, {
-                                    brightness: Number(e.target.value),
-                                  })
-                                }
-                                className="w-full accent-orange-600"
-                              />
-                            </div>
-                            <div>
-                              <span className="text-[10px] font-semibold text-zinc-600">
-                                Contraste {selectedLayer.contrast}%
-                              </span>
-                              <input
-                                type="range"
-                                min={60}
-                                max={150}
-                                value={selectedLayer.contrast}
-                                onChange={(e) =>
-                                  updateLayer(selectedLayer.id, {
-                                    contrast: Number(e.target.value),
-                                  })
-                                }
-                                className="w-full accent-orange-600"
-                              />
-                            </div>
-                            <div>
-                              <span className="text-[10px] font-semibold text-zinc-600">
-                                Color {selectedLayer.saturate}%
-                              </span>
-                              <input
-                                type="range"
-                                min={0}
-                                max={180}
-                                value={selectedLayer.saturate}
-                                onChange={(e) =>
-                                  updateLayer(selectedLayer.id, {
-                                    saturate: Number(e.target.value),
-                                  })
-                                }
-                                className="w-full accent-orange-600"
-                              />
-                            </div>
-                          </div>
-
-                          {!colorVariant.isDarkBlank && (
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-semibold text-zinc-600">
-                                Fusión sobre prenda
-                              </span>
-                              <select
-                                value={selectedLayer.blendMode}
-                                onChange={(e) =>
-                                  updateLayer(
-                                    selectedLayer.id,
-                                    { blendMode: e.target.value as BlendMode },
-                                    true
-                                  )
-                                }
-                                className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-semibold"
-                              >
-                                <option value="multiply">Multiply (Realista)</option>
-                                <option value="normal">Normal (DTF sólido)</option>
-                                <option value="darken">Darken</option>
-                              </select>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {/* SHAPE INSPECTOR */}
-                      {selectedLayer.type === "shape" && (
-                        <div className="space-y-3">
-                          <div>
-                            <span className="text-[11px] font-semibold text-zinc-600">
-                              Color de relleno
-                            </span>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                              {SWATCH_COLORS.map((hex) => (
-                                <button
-                                  key={hex}
-                                  type="button"
-                                  onClick={() =>
-                                    updateLayer(
-                                      selectedLayer.id,
-                                      { fill: hex },
-                                      true
-                                    )
-                                  }
-                                  className={`h-6 w-6 rounded-full border ${
-                                    selectedLayer.fill.toLowerCase() ===
-                                    hex.toLowerCase()
-                                      ? "scale-110 border-orange-500 ring-2 ring-orange-500/30"
-                                      : "border-zinc-300"
-                                  }`}
-                                  style={{ backgroundColor: hex }}
-                                />
-                              ))}
-                              <input
-                                type="color"
-                                value={selectedLayer.fill}
-                                onChange={(e) =>
-                                  updateLayer(selectedLayer.id, {
-                                    fill: e.target.value,
-                                  })
-                                }
-                                className="h-6 w-8 cursor-pointer rounded border border-zinc-300"
-                              />
-                            </div>
-                          </div>
-
-                          <div>
-                            <span className="text-[11px] font-semibold text-zinc-600">
-                              Color de borde ({selectedLayer.strokeWidth}px)
-                            </span>
-                            <div className="mt-1.5 flex items-center gap-2">
-                              <input
-                                type="color"
-                                value={selectedLayer.stroke}
-                                onChange={(e) =>
-                                  updateLayer(selectedLayer.id, {
-                                    stroke: e.target.value,
-                                  })
-                                }
-                                className="h-7 w-10 cursor-pointer rounded border border-zinc-300"
-                              />
-                              <input
-                                type="range"
-                                min={0}
-                                max={14}
-                                value={selectedLayer.strokeWidth}
-                                onChange={(e) =>
-                                  updateLayer(selectedLayer.id, {
-                                    strokeWidth: Number(e.target.value),
-                                  })
-                                }
-                                className="flex-1 accent-orange-600"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* TEXT INSPECTOR */}
-                      {selectedLayer.type === "text" && (
-                        <div className="space-y-3">
-                          <input
-                            type="text"
-                            value={selectedLayer.text}
-                            maxLength={80}
-                            onChange={(e) =>
-                              updateLayer(selectedLayer.id, {
-                                text: e.target.value,
-                              })
-                            }
-                            placeholder="Escribe tu texto aquí..."
-                            className="w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 text-xs font-semibold text-zinc-950 focus:border-zinc-950 focus:outline-none"
-                          />
-
-                          <div className="grid grid-cols-2 gap-2">
-                            <select
-                              value={selectedLayer.fontFamily}
-                              onChange={(e) =>
-                                updateLayer(
-                                  selectedLayer.id,
-                                  {
-                                    fontFamily: e.target
-                                      .value as TextLayer["fontFamily"],
-                                  },
-                                  true
-                                )
-                              }
-                              className="rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-xs font-semibold"
-                            >
-                              <option value="display">Editorial Modern</option>
-                              <option value="street">Streetwear Heavy</option>
-                              <option value="serif">Clásica Serif</option>
-                              <option value="mono">Técnica JDM Mono</option>
-                              <option value="sans">Limpia Sans</option>
-                            </select>
-
-                            <div>
-                              <div className="flex justify-between text-[10px] font-semibold text-zinc-600">
-                                <span>Tamaño</span>
-                                <span>{selectedLayer.fontSize}px</span>
-                              </div>
-                              <input
-                                type="range"
-                                min={12}
-                                max={42}
-                                value={selectedLayer.fontSize}
-                                onChange={(e) =>
-                                  updateLayer(selectedLayer.id, {
-                                    fontSize: Number(e.target.value),
-                                  })
-                                }
-                                className="mt-1.5 w-full accent-orange-600"
-                              />
-                            </div>
-                          </div>
-
-                          <div>
-                            <div className="flex justify-between text-[11px] font-semibold text-zinc-600">
-                              <span>Curvatura de arco (Mugs / Gorras)</span>
-                              <span className="font-mono">
-                                {selectedLayer.curveAmount}%
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min={-80}
-                              max={80}
-                              step={2}
-                              value={selectedLayer.curveAmount}
-                              onChange={(e) =>
-                                updateLayer(selectedLayer.id, {
-                                  curveAmount: Number(e.target.value),
-                                })
-                              }
-                              className="w-full accent-orange-600"
-                            />
-                          </div>
-
-                          <div>
-                            <span className="text-[11px] font-semibold text-zinc-600">
-                              Color de tinta
-                            </span>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                              {SWATCH_COLORS.map((hex) => (
-                                <button
-                                  key={hex}
-                                  type="button"
-                                  onClick={() =>
-                                    updateLayer(
-                                      selectedLayer.id,
-                                      { color: hex },
-                                      true
-                                    )
-                                  }
-                                  className={`h-6 w-6 rounded-full border ${
-                                    selectedLayer.color.toLowerCase() ===
-                                    hex.toLowerCase()
-                                      ? "scale-110 border-orange-500 ring-2 ring-orange-500/30"
-                                      : "border-zinc-300"
-                                  }`}
-                                  style={{ backgroundColor: hex }}
-                                />
-                              ))}
-                              <input
-                                type="color"
-                                value={selectedLayer.color}
-                                onChange={(e) =>
-                                  updateLayer(selectedLayer.id, {
-                                    color: e.target.value,
-                                  })
-                                }
-                                className="h-6 w-8 cursor-pointer rounded border border-zinc-300"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Common Transform Sliders (Scale, Rotation, Opacity) */}
-                      <div className="grid grid-cols-3 gap-2 border-t border-zinc-200 pt-3">
-                        <div>
-                          <span className="text-[10px] font-semibold text-zinc-600">
-                            Escala {Math.round(selectedLayer.scale * 100)}%
-                          </span>
-                          <input
-                            type="range"
-                            min={0.2}
-                            max={2}
-                            step={0.02}
-                            value={selectedLayer.scale}
-                            onChange={(e) =>
-                              updateLayer(selectedLayer.id, {
-                                scale: Number(e.target.value),
-                              })
-                            }
-                            className="w-full accent-orange-600"
-                          />
-                        </div>
-                        <div>
-                          <span className="text-[10px] font-semibold text-zinc-600">
-                            Giro {selectedLayer.rotation}°
-                          </span>
-                          <input
-                            type="range"
-                            min={-180}
-                            max={180}
-                            value={selectedLayer.rotation}
-                            onChange={(e) =>
-                              updateLayer(selectedLayer.id, {
-                                rotation: Number(e.target.value),
-                              })
-                            }
-                            className="w-full accent-orange-600"
-                          />
-                        </div>
-                        <div>
-                          <span className="text-[10px] font-semibold text-zinc-600">
-                            Opac. {Math.round(selectedLayer.opacity * 100)}%
-                          </span>
-                          <input
-                            type="range"
-                            min={0.15}
-                            max={1}
-                            step={0.05}
-                            value={selectedLayer.opacity}
-                            onChange={(e) =>
-                              updateLayer(selectedLayer.id, {
-                                opacity: Number(e.target.value),
-                              })
-                            }
-                            className="w-full accent-orange-600"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="rounded-2xl border border-dashed border-zinc-300 bg-zinc-50 p-4 text-center text-xs text-zinc-500">
-                      Selecciona una capa en el lienzo o en la lista de abajo para editarla.
-                    </div>
-                  )}
-
-                  {/* VISUAL LAYER STACK (Top layer first, Canva/Photoshop order) */}
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-800">
-                        Capas del diseño ({layers.length})
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab("elementos")}
-                        className="text-[11px] font-bold text-orange-600 hover:underline"
-                      >
-                        + Añadir elemento
-                      </button>
-                    </div>
-
-                    <div className="mt-2 space-y-1.5">
-                      {[...layers].reverse().map((layer) => {
-                        const active = selectedLayerId === layer.id;
-                        return (
-                          <div
-                            key={layer.id}
-                            onClick={() => setSelectedLayerId(layer.id)}
-                            className={`flex cursor-pointer items-center gap-2.5 rounded-xl border p-2 transition ${
-                              active
-                                ? "border-zinc-950 bg-zinc-950 text-white"
-                                : "border-zinc-200 bg-white text-zinc-800 hover:border-zinc-400"
-                            }`}
-                          >
-                            {/* Miniature preview */}
-                            <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100">
-                              {layer.type === "image" ? (
-                                <img
-                                  src={layer.src}
-                                  alt={layer.name}
-                                  className="h-full w-full object-cover"
-                                />
-                              ) : layer.type === "shape" ? (
-                                <img
-                                  src={buildShapeDataUrl(layer)}
-                                  alt={layer.name}
-                                  className="h-6 w-6 object-contain"
-                                />
-                              ) : (
-                                <Type className="h-4 w-4 text-zinc-700" />
-                              )}
-                            </div>
-
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-xs font-bold">
-                                {layer.type === "text"
-                                  ? layer.text || layer.name
-                                  : layer.name}
-                              </p>
-                              <p
-                                className={`font-mono text-[9px] uppercase ${
-                                  active ? "text-zinc-400" : "text-zinc-500"
-                                }`}
-                              >
-                                {layer.type} · {Math.round(layer.scale * 100)}%
-                              </p>
-                            </div>
-
-                            <div
-                              className="flex items-center gap-0.5"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateLayer(
-                                    layer.id,
-                                    { visible: !layer.visible },
-                                    true
-                                  )
-                                }
-                                title="Mostrar / ocultar"
-                                className="rounded p-1 hover:bg-white/15"
-                              >
-                                {layer.visible ? (
-                                  <Eye className="h-3.5 w-3.5" />
-                                ) : (
-                                  <EyeOff className="h-3.5 w-3.5 opacity-50" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => moveLayerOrder(layer.id, "up")}
-                                title="Subir"
-                                className="rounded p-1 hover:bg-white/15"
-                              >
-                                <ArrowUp className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => moveLayerOrder(layer.id, "down")}
-                                title="Bajar"
-                                className="rounded p-1 hover:bg-white/15"
-                              >
-                                <ArrowDown className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={layer.locked}
-                                onClick={() => deleteLayer(layer.id)}
-                                title="Eliminar"
-                                className="rounded p-1 hover:text-red-400 disabled:opacity-30"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 3: PLANTILLAS POR CLASIFICACIÓN */}
-              {activeTab === "plantillas" && (
-                <div>
-                  <p className="text-xs text-zinc-600">
-                    Reemplaza el diseño completo o presiona{" "}
-                    <strong>+ Capa</strong> para combinar varias plantillas al
-                    estilo Canva.
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setTemplateFilter("all")}
-                      className={`rounded-full px-3 py-1 text-[11px] font-bold ${
-                        templateFilter === "all"
-                          ? "bg-zinc-950 text-white"
-                          : "bg-zinc-100 text-zinc-700"
-                      }`}
-                    >
-                      Todas
-                    </button>
-                    {DESIGN_CATEGORIES.map((c) => (
-                      <button
-                        key={c.slug}
-                        type="button"
-                        onClick={() => setTemplateFilter(c.slug)}
-                        className={`rounded-full px-3 py-1 text-[11px] font-bold ${
-                          templateFilter === c.slug
-                            ? "bg-zinc-950 text-white"
-                            : "bg-zinc-100 text-zinc-700"
-                        }`}
-                      >
-                        {c.shortName}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="mt-4 grid grid-cols-2 gap-3">
-                    {filteredTemplates.map((tpl) => (
-                      <div
-                        key={tpl.id}
-                        className={`overflow-hidden rounded-xl border bg-white transition ${
-                          activeTemplateId === tpl.id
-                            ? "border-orange-600 ring-2 ring-orange-500/20"
-                            : "border-zinc-200 hover:border-zinc-950"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleApplyTemplate(tpl.id, false)}
-                          className="block w-full text-left"
-                        >
-                          <div className="aspect-square overflow-hidden bg-zinc-100">
-                            <img
-                              src={tpl.artworkSrc}
-                              alt={tpl.title}
-                              className="h-full w-full object-cover"
-                            />
-                          </div>
-                          <div className="px-2.5 pt-2">
-                            <p className="truncate text-xs font-bold text-zinc-950">
-                              {tpl.title}
-                            </p>
-                          </div>
-                        </button>
-                        <div className="flex gap-1.5 p-2">
-                          <button
-                            type="button"
-                            onClick={() => handleApplyTemplate(tpl.id, false)}
-                            className="flex-1 rounded-lg bg-zinc-950 py-1 text-[10px] font-bold text-white hover:bg-orange-600"
-                          >
-                            Usar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleApplyTemplate(tpl.id, true)}
-                            className="rounded-lg border border-zinc-300 px-2 py-1 text-[10px] font-bold text-zinc-700 hover:border-zinc-950"
-                          >
-                            + Capa
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 4: ESTUDIO IA (GENERACIÓN + EDICIÓN MULTI-IMAGEN REAL) */}
-              {activeTab === "ia" && (
-                <div className="space-y-4">
-                  <div
-                    className={`rounded-xl border px-3.5 py-2.5 text-xs ${
-                      aiEngineStatus?.configured
-                        ? "border-emerald-200 bg-emerald-50/70 text-emerald-950"
-                        : "border-amber-200 bg-amber-50/80 text-amber-950"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold">
-                        {aiEngineStatus?.configured
-                          ? `Motor activo: ${aiEngineStatus.label}`
-                          : "Conecta Cloudflare Workers AI (Gratis)"}
-                      </span>
-                      <span className="font-mono text-[11px] font-bold">
-                        Cuota: {aiQuotaLeft}/10
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11px] opacity-85">
-                      {aiEngineStatus?.configured
-                        ? `${aiEngineStatus.freeTierInfo} · Modelo ${aiEngineStatus.model}`
-                        : "Agrega CLOUDFLARE_ACCOUNT_ID y CLOUDFLARE_API_TOKEN en .env.local (10.000 neurons/día gratis, genera y edita hasta 4 imágenes con FLUX.2 Klein 4B)."}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-zinc-200 bg-zinc-100 p-1">
-                    <button
-                      type="button"
-                      onClick={() => setAiMode("generate")}
-                      className={`rounded-lg px-3 py-2 text-xs font-bold transition ${
-                        aiMode === "generate"
-                          ? "bg-white text-zinc-950 shadow-xs"
-                          : "text-zinc-600 hover:text-zinc-950"
-                      }`}
-                    >
-                      Crear desde cero
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAiMode("edit")}
-                      className={`rounded-lg px-3 py-2 text-xs font-bold transition ${
-                        aiMode === "edit"
-                          ? "bg-zinc-950 text-white shadow-xs"
-                          : "text-zinc-600 hover:text-zinc-950"
-                      }`}
-                    >
-                      Editar / Combinar
-                    </button>
-                  </div>
-
-                  {aiMode === "edit" && (
-                    <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-zinc-900">
-                          Imágenes de referencia (máx. 4)
-                        </span>
-                        <span className="font-mono text-[10px] text-zinc-500">
-                          FLUX.2 image0..image3
-                        </span>
-                      </div>
-
-                      {primaryImageLayer && (
-                        <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-zinc-200 bg-white p-2.5 text-xs">
-                          <input
-                            type="checkbox"
-                            checked={aiUseCanvasAsRef}
-                            onChange={(e) =>
-                              setAiUseCanvasAsRef(e.target.checked)
-                            }
-                            className="accent-orange-600"
-                          />
-                          <img
-                            src={primaryImageLayer.src}
-                            alt="Arte actual"
-                            className="h-9 w-9 rounded-lg border border-zinc-200 object-cover"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate font-bold text-zinc-900">
-                              Usar capa imagen actual (image0)
-                            </p>
-                            <p className="truncate text-[10px] text-zinc-500">
-                              {primaryImageLayer.name}
-                            </p>
-                          </div>
-                        </label>
-                      )}
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        {aiUploadedRefs.map((ref, idx) => (
-                          <div
-                            key={ref.id}
-                            className="relative h-14 w-14 overflow-hidden rounded-xl border border-zinc-300 bg-white"
-                          >
-                            <img
-                              src={ref.dataUrl}
-                              alt={ref.name}
-                              className="h-full w-full object-cover"
-                            />
-                            <span className="absolute bottom-0 left-0 bg-zinc-950/80 px-1 font-mono text-[8px] text-white">
-                              img{aiUseCanvasAsRef && primaryImageLayer ? idx + 1 : idx}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setAiUploadedRefs((prev) =>
-                                  prev.filter((r) => r.id !== ref.id)
-                                )
-                              }
-                              aria-label="Quitar referencia"
-                              className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-zinc-950/85 text-white hover:bg-red-600"
-                            >
-                              <X className="h-2.5 w-2.5" />
-                            </button>
-                          </div>
-                        ))}
-
-                        {aiUploadedRefs.length < 3 && (
-                          <label className="flex h-14 cursor-pointer items-center gap-1.5 rounded-xl border border-dashed border-zinc-400 bg-white px-3 text-[11px] font-bold text-zinc-700 hover:border-zinc-950">
-                            <ImagePlus className="h-4 w-4 text-orange-600" />
-                            + Subir imagen
-                            <input
-                              type="file"
-                              multiple
-                              accept="image/png,image/jpeg,image/webp"
-                              onChange={handleAiReferenceUpload}
-                              className="hidden"
-                            />
-                          </label>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5">
-                        {QUICK_EDIT_PROMPTS.map((chip) => (
-                          <button
-                            key={chip}
-                            type="button"
-                            onClick={() => setAiPrompt(chip)}
-                            className="rounded-lg border border-zinc-200 bg-white px-2 py-1 text-left text-[10px] font-medium text-zinc-700 hover:border-zinc-950"
-                          >
-                            {chip.slice(0, 44)}...
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="text-xs font-bold text-zinc-800">
-                      1. Estilo gráfico de estampado
-                    </label>
-                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {AI_STYLE_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => {
-                            setAiStyle(preset.id);
-                            if (aiMode === "generate") {
-                              setAiPrompt(preset.suggestedPrompt);
-                            }
-                          }}
-                          className={`rounded-xl border p-2.5 text-left transition ${
-                            aiStyle === preset.id
-                              ? "border-zinc-950 bg-zinc-950 text-white"
-                              : "border-zinc-200 bg-white text-zinc-800 hover:border-zinc-400"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold">
-                              {preset.name}
-                            </span>
-                            <div className="flex gap-1">
-                              {preset.palette.map((c) => (
-                                <span
-                                  key={c}
-                                  className="h-2.5 w-2.5 rounded-full border border-white/40"
-                                  style={{ backgroundColor: c }}
-                                />
-                              ))}
-                            </div>
-                          </div>
-                          <p
-                            className={`mt-1 text-[10px] ${
-                              aiStyle === preset.id
-                                ? "text-zinc-300"
-                                : "text-zinc-500"
-                            }`}
-                          >
-                            {preset.description}
-                          </p>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-bold text-zinc-800">
-                      {aiMode === "edit"
-                        ? "2. ¿Qué quieres editar o combinar?"
-                        : "2. Describe la imagen que quieres crear"}
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={aiPrompt}
-                      onChange={(e) => setAiPrompt(e.target.value)}
-                      placeholder="Ej: Guerrero anime samurai junto a un Toyota Supra rosa con nubes rojas..."
-                      className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white p-3 text-xs text-zinc-900 focus:border-zinc-950 focus:outline-none"
-                    />
-                  </div>
-
-                  {aiError && (
-                    <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-700">
-                      {aiError}
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={aiLoading}
-                    onClick={handleGenerateAi}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-orange-600 px-4 py-3 text-xs font-bold text-white shadow-sm transition hover:bg-orange-700 disabled:opacity-50"
-                  >
-                    <Wand2 className="h-4 w-4" />
-                    {aiLoading
-                      ? "Procesando con FLUX.2 (4–8 s)..."
-                      : aiMode === "edit"
-                        ? "Editar / Combinar como nueva capa"
-                        : "Generar imagen real y añadir al lienzo"}
-                  </button>
-
-                  {aiHistory.length > 0 && (
-                    <div className="border-t border-zinc-200 pt-2">
-                      <p className="text-[11px] font-bold text-zinc-700">
-                        Variaciones IA de esta sesión
-                      </p>
-                      <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
-                        {aiHistory.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              const layer: ImageLayer = {
-                                id: uid("ai-hist"),
-                                type: "image",
-                                name: "Variación IA",
-                                src: item.src,
-                                naturalWidth: 1024,
-                                naturalHeight: 1024,
-                                x: 50,
-                                y: 47,
-                                scale: 0.9,
-                                rotation: 0,
-                                opacity: 1,
-                                blendMode: colorVariant.isDarkBlank
-                                  ? "normal"
-                                  : "multiply",
-                                flipX: false,
-                                flipY: false,
-                                brightness: 100,
-                                contrast: 100,
-                                saturate: 100,
-                                grayscale: 0,
-                                sepia: 0,
-                                maskShape: "none",
-                                visible: true,
-                                locked: false,
-                              };
-                              commitLayers((prev) => [...prev, layer]);
-                              setSelectedLayerId(layer.id);
-                            }}
-                            title={item.prompt}
-                            className="h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-zinc-300 bg-white hover:border-orange-600"
-                          >
-                            <img
-                              src={item.src}
-                              alt={item.prompt}
-                              className="h-full w-full object-cover"
-                            />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* TAB 5: TALLA, PREPRENSA & CARRITO */}
-              {activeTab === "pedido" && (
-                <div className="space-y-5">
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-bold text-zinc-900">
-                        Talla / Presentación
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setSizeGuideOpen(true)}
-                        className="text-xs font-semibold text-orange-600 underline"
-                      >
-                        Ver tabla en cm
-                      </button>
-                    </div>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {product.sizes.map((s) => (
-                        <button
-                          key={s.code}
-                          type="button"
-                          onClick={() => setSizeCode(s.code)}
-                          className={`rounded-xl border px-3 py-2 text-xs font-bold transition ${
-                            sizeOption.code === s.code
-                              ? "border-zinc-950 bg-zinc-950 text-white"
-                              : "border-zinc-200 bg-white text-zinc-800 hover:border-zinc-400"
-                          }`}
-                        >
-                          {s.label}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="mt-2 text-[11px] text-zinc-600">
-                      {sizeOption.fitNote} · Stock disponible:{" "}
-                      <strong className="text-emerald-700">
-                        {sizeOption.stockAvailable} uds
-                      </strong>
-                    </p>
-                  </div>
-
-                  <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-zinc-900">
-                        Cantidad (descuento automático)
-                      </span>
-                      <span className="rounded-full bg-orange-100 px-2.5 py-0.5 font-mono text-[10px] font-bold text-orange-800">
-                        {pricing.tierLabel}
-                      </span>
-                    </div>
-                    <div className="mt-2.5 flex items-center gap-2">
-                      {[1, 6, 12, 36].map((presetQty) => (
-                        <button
-                          key={presetQty}
-                          type="button"
-                          onClick={() => setQuantity(presetQty)}
-                          className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-bold ${
-                            quantity === presetQty
-                              ? "border-zinc-950 bg-zinc-950 text-white"
-                              : "border-zinc-200 bg-white text-zinc-700"
-                          }`}
-                        >
-                          {presetQty} u
-                        </button>
-                      ))}
-                      <input
-                        type="number"
-                        min={1}
-                        max={500}
-                        value={quantity}
-                        onChange={(e) =>
-                          setQuantity(Math.max(1, Number(e.target.value) || 1))
-                        }
-                        aria-label="Cantidad exacta"
-                        className="w-20 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-center font-mono text-xs font-bold"
-                      />
-                    </div>
-                    <div className="mt-3 flex items-baseline justify-between border-t border-zinc-200 pt-3">
-                      <span className="text-xs text-zinc-600">
-                        Unitario: {formatCop(pricing.unitPriceCop)}
-                      </span>
-                      <span className="font-mono text-lg font-bold text-zinc-950">
-                        {formatCop(pricing.subtotalCop)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="rounded-2xl border border-zinc-200 p-4">
-                    <p className="text-xs font-bold text-zinc-950">
-                      Salidas Separadas (Vista Cliente vs. Preprensa)
-                    </p>
-                    <p className="mt-1 text-[11px] text-zinc-600">
-                      {dpiReport.recommendation}
-                    </p>
-                    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={handleDownloadMockup}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 py-2 text-[11px] font-bold text-zinc-800 hover:border-zinc-950"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Mockup (preview_url)
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={handleDownloadPrepress}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-[11px] font-bold text-sky-900 hover:bg-sky-100"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Preprensa 300 DPI
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowJsonInspector((v) => !v)}
-                      className="mt-3 inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-zinc-500 hover:text-zinc-900"
-                    >
-                      <Code2 className="h-3.5 w-3.5" />
-                      {showJsonInspector ? "Ocultar" : "Inspeccionar"} contrato
-                      design_json v1 ({layers.length} capas)
-                    </button>
-
-                    {showJsonInspector && (
-                      <pre className="mt-2 max-h-44 overflow-auto rounded-xl bg-zinc-950 p-3 font-mono text-[10px] text-emerald-300">
-                        {JSON.stringify(designJson, null, 2)}
-                      </pre>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Persistent Bottom Action Bar */}
-            <div className="border-t border-zinc-200 bg-zinc-50 p-4">
-              <div className="mb-2.5 flex items-center justify-between text-xs">
-                <span className="font-semibold text-zinc-600">
-                  {product.shortName} · Talla {sizeOption.label} ({quantity} u)
-                </span>
-                <span className="font-mono text-base font-bold text-zinc-950">
-                  {formatCop(pricing.subtotalCop)}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={handleAddToCart}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-zinc-950 px-4 py-3.5 text-xs font-bold text-white shadow-sm transition hover:bg-orange-600 disabled:opacity-60"
-              >
-                <ShoppingBag className="h-4 w-4 text-orange-400" />
-                {busyAction === "cart"
-                  ? "Renderizando vista previa..."
-                  : "Agregar diseño al carrito"}
-              </button>
-            </div>
+            </nav>
           </div>
         </div>
-      </div>
-
-      {/* Size Guide Modal */}
-      <SizeGuideModal
-        product={product}
-        open={sizeGuideOpen}
-        onClose={() => setSizeGuideOpen(false)}
-        selectedSizeCode={sizeOption.code}
-        onSelectSize={(code) => setSizeCode(code)}
-      />
+      )}
     </div>
   );
 }
