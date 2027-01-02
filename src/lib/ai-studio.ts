@@ -12,12 +12,16 @@ export const AiStylePresetSchema = z.enum([
 
 export type AiStylePreset = z.infer<typeof AiStylePresetSchema>;
 
+export const AiModeSchema = z.enum(["generate", "edit"]);
+export type AiMode = z.infer<typeof AiModeSchema>;
+
 export interface AiStyleDefinition {
   id: AiStylePreset;
   name: string;
   description: string;
   palette: [string, string, string];
   suggestedPrompt: string;
+  englishArtDirection: string;
 }
 
 export const AI_STYLE_PRESETS: AiStyleDefinition[] = [
@@ -26,60 +30,86 @@ export const AI_STYLE_PRESETS: AiStyleDefinition[] = [
     name: "Anime Ink Streetwear",
     description: "Tinta manga en alto contraste con acento carmesí",
     palette: ["#09090B", "#DC2626", "#F8FAFC"],
-    suggestedPrompt: "Guerrero samurai cyberpunk bajo luna roja con trazos de tinta japonesa",
+    suggestedPrompt:
+      "Guerrero samurai anime bajo luna roja con nubes carmesí y trazos de tinta japonesa",
+    englishArtDirection:
+      "bold Japanese dark anime manga streetwear t-shirt graphic illustration, dramatic ink linework, crimson red and deep black contrast, dynamic composition, crisp print-ready edges, isolated cleanly on a pure solid white background, no t-shirt mockup",
   },
   {
     id: "jdm-poster",
     name: "JDM / Moto Racing Spec",
-    description: "Ficha técnica editorial tipo revista japonesa de motor",
+    description: "Arte editorial japonés para carros deportivos y superbikes",
     palette: ["#0F172A", "#EC4899", "#FDE047"],
-    suggestedPrompt: "Moto superbike deportiva estilo Tokyo Drift con kanji y ficha técnica",
+    suggestedPrompt:
+      "Auto deportivo japonés estilo Tokyo Drift con pétalos de cerezo sakura y estética racing",
+    englishArtDirection:
+      "Japanese JDM motorsport graphic poster artwork for apparel printing, clean vector-photo hybrid aesthetic, cherry blossom accents, sharp automotive details, vibrant inks, centered composition on pure white background, no garment mockup",
   },
   {
     id: "momazo-retro",
     name: "Momazo Vintage CO",
-    description: "Sello retro colombiano de alto impacto y humor viral",
+    description: "Ilustración cómica retro de alto impacto para camisetas y mugs",
     palette: ["#18181B", "#F59E0B", "#FEF3C7"],
-    suggestedPrompt: "Frase icónica de café colombiano con sello vintage de humor",
+    suggestedPrompt:
+      "Gato tomando tinto colombiano con gafas oscuras estilo cómic retro vintage",
+    englishArtDirection:
+      "retro 90s bootleg graphic tee illustration, bold comic halftone shading, expressive humorous character art, vibrant vintage screen-print colors, clean sticker silhouette isolated on solid white background",
   },
   {
     id: "varsity-papa",
     name: "Varsity Edición Papá",
     description: "Escudo universitario clásico en azul marino y oro",
     palette: ["#1E3A5F", "#D97706", "#FFFFFF"],
-    suggestedPrompt: "Escudo clásico El Mejor Papá del Universo edición limitada 2026",
+    suggestedPrompt:
+      "Escudo clásico varsity con corona dorada y laureles celebrando al mejor papá",
+    englishArtDirection:
+      "classic vintage collegiate varsity crest emblem for sublimation print, deep navy blue and antique gold ink, crisp symmetrical vector badge, clean solid white background, no fabric texture",
   },
   {
     id: "familia-lineart",
     name: "Familia Line-Art",
     description: "Trazos orgánicos cálidos con paleta terracota y arena",
     palette: ["#7C2D12", "#EA580C", "#FFF7ED"],
-    suggestedPrompt: "Familia unida bajo un atardecer botánico minimalista",
+    suggestedPrompt:
+      "Ilustración minimalista de familia unida con hojas botánicas y sol cálido",
+    englishArtDirection:
+      "modern minimalist fine-line botanical graphic illustration for apparel and ceramic mugs, warm terracotta ochre and charcoal palette, balanced circular emblem, pure white background",
   },
   {
     id: "religioso-dorado",
     name: "Fe Editorial Dorado",
-    description: "Geometría sacra minimalista con dorado antiguo y serif",
+    description: "Geometría sacra minimalista con dorado antiguo y líneas finas",
     palette: ["#1C1917", "#CA8A04", "#FEF9C3"],
-    suggestedPrompt: "Cruz geométrica luminosa con verso Todo lo puedo en Cristo",
+    suggestedPrompt:
+      "Cruz geométrica luminosa con rayos sutiles y montañas en grabado fino dorado",
+    englishArtDirection:
+      "refined minimalist Christian streetwear emblem, faceted antique gold geometric cross with fine engraving rays and mountain linework, high-craft print graphic on pure solid white background",
   },
   {
     id: "streetwear-cyber",
     name: "Cyber Chrome Bogotá",
     description: "Gráfica futurista ácida para busos y camisetas oversize",
     palette: ["#09090B", "#06B6D4", "#A855F7"],
-    suggestedPrompt: "Tipografía chrome futurista Bogotá Street Club 2600 metros",
+    suggestedPrompt:
+      "Lobo cibernético liquid chrome con reflejos neón cian y púrpura estilo streetwear",
+    englishArtDirection:
+      "futuristic Y2K liquid chrome streetwear graphic design, electric cyan and violet highlights, sharp metallic speculars, centered apparel print graphic isolated on clean white background",
   },
 ];
 
-const BLOCKED_COPYRIGHT_TERMS = [
-  "disney",
-  "nike swoosh",
-  "adidas logo",
-  "louis vuitton",
-  "gucci logo",
-  "coca-cola logo",
-  "marvel official logo",
+export const QUICK_EDIT_PROMPTS = [
+  "Combina los elementos en estilo anime oscuro con nubes rojas y fondo blanco limpio para estampar",
+  "Transforma la imagen en ilustración estilo póster JDM japonés de alta definición",
+  "Quita el fondo original y conviértelo en sticker/emblema limpio listo para camiseta o mug",
+  "Aplica estilo cómic retro vintage con trazos gruesos y colores vibrantes de serigrafía",
+];
+
+const BLOCKED_TERMS = [
+  "nsfw",
+  "desnudo",
+  "gore extremo",
+  "nike swoosh oficial",
+  "louis vuitton monogram oficial",
 ];
 
 export function evaluatePromptModeration(prompt: string): {
@@ -90,145 +120,111 @@ export function evaluatePromptModeration(prompt: string): {
   if (normalized.length < 4) {
     return {
       allowed: false,
-      reason: "Describe tu idea con al menos 4 caracteres para generar el diseño.",
+      reason: "Describe tu diseño o edición con al menos 4 caracteres.",
     };
   }
-  const hit = BLOCKED_COPYRIGHT_TERMS.find((term) => normalized.includes(term));
+  const hit = BLOCKED_TERMS.find((term) => normalized.includes(term));
   if (hit) {
     return {
       allowed: false,
-      reason: `Política de propiedad intelectual: evita solicitar logotipos registrados exactos ("${hit}"). Describe una estética inspirada original.`,
+      reason: `Solicitud bloqueada por moderación ("${hit}"). Ajusta la descripción a un arte apto y original.`,
     };
   }
   return { allowed: true };
 }
 
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
-function splitHeadline(prompt: string): [string, string] {
-  const clean = prompt
-    .replace(/[^\p{L}\p{N}\s·\-!¡¿?]/gu, "")
-    .trim()
-    .toUpperCase();
-  const words = clean.split(/\s+/).filter(Boolean);
-  if (words.length <= 2) {
-    return [words.join(" ") || "PALOMINO STUDIO", "EDICIÓN ESPECIAL"];
-  }
-  const mid = Math.min(3, Math.ceil(words.length / 2));
-  return [
-    words.slice(0, mid).join(" ").slice(0, 24),
-    words.slice(mid, mid + 4).join(" ").slice(0, 28),
-  ];
-}
-
-/**
- * Generates a crisp, high-resolution 1200x1200 print-ready SVG Data URL tailored to the user's
- * prompt & chosen style. Used seamlessly when GEMINI_API_KEY is not configured or as instant studio mode.
- */
-export function buildProceduralStudioArtSvg(
-  prompt: string,
-  style: AiStylePreset
-): {
-  dataUrl: string;
-  headline: string;
-  subline: string;
-  naturalWidth: number;
-  naturalHeight: number;
-} {
+export function buildPrintReadyPrompt(params: {
+  userPrompt: string;
+  stylePreset: AiStylePreset;
+  mode: AiMode;
+  referenceCount: number;
+  blankLabel?: string;
+  isDarkBlank?: boolean;
+}): string {
   const preset =
-    AI_STYLE_PRESETS.find((p) => p.id === style) ?? AI_STYLE_PRESETS[0];
-  const [primary, accent, highlight] = preset.palette;
-  const [line1, line2] = splitHeadline(prompt);
-  const safe1 = escapeXml(line1);
-  const safe2 = escapeXml(line2);
-  const safeBadge = escapeXml(preset.name.toUpperCase());
+    AI_STYLE_PRESETS.find((p) => p.id === params.stylePreset) ??
+    AI_STYLE_PRESETS[0];
 
-  let centerMotif = "";
+  const bgDirective = params.isDarkBlank
+    ? "isolated cleanly on a pure solid jet-black background (#000000) for dark garment DTF printing, high contrast bright inks"
+    : "isolated cleanly on a pure solid white background (#FFFFFF) for sublimation/DTF printing";
 
-  if (style === "anime-ink") {
-    centerMotif = `
-      <circle cx="600" cy="460" r="245" fill="${accent}" opacity="0.92" />
-      <circle cx="600" cy="460" r="265" fill="none" stroke="${primary}" stroke-width="10" stroke-dasharray="28 14" />
-      <path d="M360 540 L600 220 L840 540 L735 540 L600 355 L465 540 Z" fill="${primary}" />
-      <path d="M430 610 L770 610" stroke="${primary}" stroke-width="14" />
-      <text x="600" y="310" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="62" fill="${highlight}" letter-spacing="10">東京 · 魂</text>
-    `;
-  } else if (style === "jdm-poster") {
-    centerMotif = `
-      <rect x="170" y="170" width="860" height="520" rx="22" fill="${primary}" />
-      <line x1="210" y1="260" x2="990" y2="260" stroke="${accent}" stroke-width="6" />
-      <path d="M260 560 Q450 380 650 410 T940 520 L920 585 L270 585 Z" fill="${accent}" opacity="0.9" />
-      <circle cx="400" cy="585" r="54" fill="${primary}" stroke="${highlight}" stroke-width="14" />
-      <circle cx="805" cy="585" r="54" fill="${primary}" stroke="${highlight}" stroke-width="14" />
-      <text x="220" y="232" font-family="monospace" font-weight="700" font-size="34" fill="${highlight}">SPEC-R // TURBO 300 DPI</text>
-      <text x="980" y="232" text-anchor="end" font-family="sans-serif" font-weight="800" font-size="34" fill="${accent}">伝説 JDM</text>
-    `;
-  } else if (style === "religioso-dorado") {
-    centerMotif = `
-      <g stroke="${accent}" stroke-width="4" opacity="0.75">
-        <line x1="600" y1="140" x2="600" y2="740" />
-        <line x1="340" y1="420" x2="860" y2="420" />
-        <line x1="415" y1="235" x2="785" y2="605" />
-        <line x1="785" y1="235" x2="415" y2="605" />
-      </g>
-      <rect x="562" y="200" width="76" height="440" rx="8" fill="${accent}" stroke="${primary}" stroke-width="8" />
-      <rect x="445" y="315" width="310" height="76" rx="8" fill="${accent}" stroke="${primary}" stroke-width="8" />
-      <circle cx="600" cy="353" r="24" fill="${highlight}" />
-    `;
-  } else if (style === "familia-lineart") {
-    centerMotif = `
-      <circle cx="600" cy="430" r="220" fill="${accent}" opacity="0.22" />
-      <circle cx="600" cy="430" r="175" fill="none" stroke="${primary}" stroke-width="8" />
-      <path d="M470 530 C470 430, 560 410, 600 475 C640 410, 730 430, 730 530" fill="none" stroke="${primary}" stroke-width="12" stroke-linecap="round" />
-      <circle cx="535" cy="365" r="36" fill="none" stroke="${primary}" stroke-width="10" />
-      <circle cx="665" cy="375" r="32" fill="none" stroke="${primary}" stroke-width="10" />
-      <path d="M360 580 Q600 660 840 580" fill="none" stroke="${accent}" stroke-width="10" stroke-linecap="round" />
-    `;
-  } else {
-    centerMotif = `
-      <polygon points="600,150 870,290 830,610 600,720 370,610 330,290" fill="${primary}" stroke="${accent}" stroke-width="18" />
-      <polygon points="600,195 825,310 792,580 600,672 408,580 375,310" fill="none" stroke="${highlight}" stroke-width="5" stroke-dasharray="14 10" />
-      <polygon points="600,285 636,390 748,390 656,456 690,562 600,498 510,562 544,456 452,390 564,390" fill="${accent}" />
-    `;
+  const targetHint = params.blankLabel
+    ? `Designed specifically as a centered print graphic for a ${params.blankLabel} (DO NOT draw the garment, mug, cap, or product itself — draw ONLY the standalone flat artwork).`
+    : "Draw ONLY the standalone flat print artwork, NEVER draw a t-shirt, hoodie, or mug mockup.";
+
+  if (params.mode === "edit" && params.referenceCount > 0) {
+    const refs = Array.from(
+      { length: params.referenceCount },
+      (_, i) => `image${i}`
+    ).join(" and ");
+    return `Edit and combine the reference artwork (${refs}) following this instruction: ${params.userPrompt}. Visual style: ${preset.englishArtDirection}. ${bgDirective}. ${targetHint}`;
   }
 
-  const headlineSize = Math.max(
-    30,
-    Math.min(50, Math.floor(820 / Math.max(10, line1.length * 0.68)))
-  );
-  const sublineSize = Math.max(
-    24,
-    Math.min(36, Math.floor(840 / Math.max(12, line2.length * 0.62)))
-  );
+  return `Create an original standalone print graphic artwork of: ${params.userPrompt}. Visual style: ${preset.englishArtDirection}. ${bgDirective}. ${targetHint}`;
+}
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200" viewBox="0 0 1200 1200">
-    <rect width="1200" height="1200" fill="#FFFFFF" />
-    <rect x="44" y="44" width="1112" height="1112" rx="40" fill="none" stroke="${primary}" stroke-width="8" opacity="0.16" />
-    ${centerMotif}
-    <rect x="120" y="758" width="960" height="106" rx="18" fill="${primary}" />
-    <text x="600" y="826" text-anchor="middle" font-family="Arial Black, Impact, sans-serif" font-weight="900" font-size="${headlineSize}" fill="${highlight}" letter-spacing="3">${safe1}</text>
-    <text x="600" y="940" text-anchor="middle" font-family="Arial, sans-serif" font-weight="800" font-size="${sublineSize}" fill="${primary}" letter-spacing="4">${safe2}</text>
-    <line x1="250" y1="985" x2="950" y2="985" stroke="${accent}" stroke-width="8" stroke-linecap="round" />
-    <text x="600" y="1055" text-anchor="middle" font-family="monospace" font-weight="700" font-size="26" fill="${primary}" opacity="0.72" letter-spacing="5">${safeBadge} · PALOMINO AI STUDIO</text>
-  </svg>`;
+export type ActiveAiProvider = "cloudflare" | "gemini" | "ollama" | "unconfigured";
 
-  const base64 =
-    typeof Buffer !== "undefined"
-      ? Buffer.from(svg, "utf-8").toString("base64")
-      : btoa(unescape(encodeURIComponent(svg)));
+export interface AiEngineStatus {
+  configured: boolean;
+  provider: ActiveAiProvider;
+  label: string;
+  model: string;
+  supportsEdit: boolean;
+  maxReferenceImages: number;
+  freeTierInfo: string;
+}
+
+export function detectAiEngineStatus(
+  env: Record<string, string | undefined> = process.env
+): AiEngineStatus {
+  if (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN) {
+    const model =
+      env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-2-klein-4b";
+    return {
+      configured: true,
+      provider: "cloudflare",
+      label: "Cloudflare Workers AI (FLUX.2)",
+      model,
+      supportsEdit: model.includes("flux-2"),
+      maxReferenceImages: model.includes("flux-2") ? 4 : 0,
+      freeTierInfo: "10.000 Neurons/día gratis (~100–170 imágenes diarias)",
+    };
+  }
+
+  if (env.GEMINI_API_KEY) {
+    return {
+      configured: true,
+      provider: "gemini",
+      label: "Google Gemini Image API",
+      model: env.GEMINI_IMAGE_MODEL || "gemini-2.5-flash-image",
+      supportsEdit: true,
+      maxReferenceImages: 4,
+      freeTierInfo: "Pago por uso en Google AI Studio",
+    };
+  }
+
+  if (env.OLLAMA_IMAGE_MODEL) {
+    return {
+      configured: true,
+      provider: "ollama",
+      label: "Ollama Local",
+      model: env.OLLAMA_IMAGE_MODEL,
+      supportsEdit: false,
+      maxReferenceImages: 0,
+      freeTierInfo: "100% local en tu equipo",
+    };
+  }
 
   return {
-    dataUrl: `data:image/svg+xml;base64,${base64}`,
-    headline: line1,
-    subline: line2,
-    naturalWidth: 1200,
-    naturalHeight: 1200,
+    configured: false,
+    provider: "unconfigured",
+    label: "Motor IA real sin configurar",
+    model: "@cf/black-forest-labs/flux-2-klein-4b",
+    supportsEdit: true,
+    maxReferenceImages: 4,
+    freeTierInfo:
+      "Configura CLOUDFLARE_ACCOUNT_ID y CLOUDFLARE_API_TOKEN en .env.local (Gratis, 10k neurons/día)",
   };
 }

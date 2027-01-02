@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
@@ -18,6 +18,7 @@ import {
   Sparkles,
   Type,
   Wand2,
+  X,
 } from "lucide-react";
 import {
   BLANK_PRODUCTS,
@@ -41,6 +42,9 @@ import {
 } from "@/contracts/design";
 import {
   AI_STYLE_PRESETS,
+  QUICK_EDIT_PROMPTS,
+  type AiEngineStatus,
+  type AiMode,
   type AiStylePreset,
 } from "@/lib/ai-studio";
 import {
@@ -164,15 +168,41 @@ export function Studio2DEditor() {
 
   const [selectedLayer, setSelectedLayer] = useState<"image" | "text">("image");
 
-  // AI Studio state
+  // AI Studio state (real generation + multi-image editing)
+  const [aiMode, setAiMode] = useState<AiMode>("generate");
   const [aiStyle, setAiStyle] = useState<AiStylePreset>("anime-ink");
   const [aiPrompt, setAiPrompt] = useState<string>(
     AI_STYLE_PRESETS[0].suggestedPrompt
   );
+  const [aiUseCanvasAsRef, setAiUseCanvasAsRef] = useState<boolean>(true);
+  const [aiUploadedRefs, setAiUploadedRefs] = useState<
+    Array<{ id: string; name: string; dataUrl: string }>
+  >([]);
+  const [aiEngineStatus, setAiEngineStatus] = useState<AiEngineStatus | null>(
+    null
+  );
+  const [aiHistory, setAiHistory] = useState<
+    Array<{ id: string; src: string; prompt: string; mode: AiMode }>
+  >([]);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [aiQuotaLeft, setAiQuotaLeft] = useState(5);
+  const [aiQuotaLeft, setAiQuotaLeft] = useState(10);
   const [aiMeta, setAiMeta] = useState<DesignJsonV1["aiMeta"]>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/ai-design")
+      .then((r) => r.json())
+      .then((status: AiEngineStatus) => {
+        if (active) setAiEngineStatus(status);
+      })
+      .catch(() => {
+        // ignore network status probe errors
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Export & Cart feedback
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -340,11 +370,54 @@ export function Studio2DEditor() {
     reader.readAsDataURL(file);
   };
 
+  const handleAiReferenceUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []).slice(0, 3);
+    if (files.length === 0) return;
+
+    files.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result);
+        setAiUploadedRefs((prev) =>
+          [
+            ...prev,
+            {
+              id: `ref-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name: file.name,
+              dataUrl,
+            },
+          ].slice(0, 3)
+        );
+      };
+      reader.readAsDataURL(file);
+    });
+    e.target.value = "";
+  };
+
   const handleGenerateAi = async () => {
     if (aiQuotaLeft <= 0) {
-      setAiError("Alcanzaste la cuota de prueba de esta sesión (5/5).");
+      setAiError("Alcanzaste la cuota de prueba de esta sesión (10/10).");
       return;
     }
+
+    const referenceImages: string[] = [];
+    if (aiMode === "edit") {
+      if (aiUseCanvasAsRef && imageLayer.src) {
+        referenceImages.push(imageLayer.src);
+      }
+      for (const ref of aiUploadedRefs) {
+        if (referenceImages.length < 4) {
+          referenceImages.push(ref.dataUrl);
+        }
+      }
+      if (referenceImages.length === 0) {
+        setAiError(
+          "En modo Editar activa el arte del lienzo o sube al menos 1 imagen de referencia."
+        );
+        return;
+      }
+    }
+
     setAiLoading(true);
     setAiError(null);
     try {
@@ -354,7 +427,10 @@ export function Studio2DEditor() {
         body: JSON.stringify({
           prompt: aiPrompt,
           stylePreset: aiStyle,
+          mode: aiMode,
           blankName: product.name,
+          isDarkBlank: colorVariant.isDarkBlank,
+          referenceImages,
         }),
       });
       const data = await res.json();
@@ -366,7 +442,7 @@ export function Studio2DEditor() {
       setActiveTemplateId(null);
       setImageLayer((prev) => ({
         ...prev,
-        name: `IA · ${aiStyle}`,
+        name: `IA ${aiMode === "edit" ? "Edit" : "Gen"} · ${aiStyle}`,
         src: data.artworkSrc,
         naturalWidth: data.naturalWidth,
         naturalHeight: data.naturalHeight,
@@ -376,11 +452,17 @@ export function Studio2DEditor() {
         rotation: 0,
         visible: true,
       }));
-      setTextLayer((prev) => ({
-        ...prev,
-        text: data.suggestedText ?? prev.text,
-        visible: false, // Generated art already includes crisp typography, user can toggle extra text on
-      }));
+      setAiHistory((prev) =>
+        [
+          {
+            id: `ai-${Date.now()}`,
+            src: data.artworkSrc,
+            prompt: aiPrompt,
+            mode: aiMode,
+          },
+          ...prev,
+        ].slice(0, 6)
+      );
       setAiMeta({
         prompt: aiPrompt,
         stylePreset: aiStyle,
@@ -389,7 +471,7 @@ export function Studio2DEditor() {
       });
       setAiQuotaLeft((q) => Math.max(0, q - 1));
       setStatusMessage(
-        "Arte IA generado a 1200×1200 px. Puedes moverlo, escalarlo o activar texto adicional."
+        `Arte IA (${data.provider} · ${data.naturalWidth}×${data.naturalHeight} px) aplicado al ${product.shortName}.`
       );
     } catch {
       setAiError("Error de conexión con el Estudio IA.");
@@ -1235,21 +1317,160 @@ export function Studio2DEditor() {
                 </div>
               )}
 
-              {/* TAB 3: ESTUDIO IA */}
+              {/* TAB 3: ESTUDIO IA (GENERACIÓN + EDICIÓN MULTI-IMAGEN REAL) */}
               {activeTab === "ia" && (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between rounded-xl border border-orange-200 bg-orange-50/70 px-3.5 py-2.5 text-xs">
-                    <span className="font-bold text-orange-950">
-                      Generador de Estilos IA
-                    </span>
-                    <span className="font-mono font-bold text-orange-700">
-                      Cuota: {aiQuotaLeft}/5
-                    </span>
+                  {/* Live Engine Status Banner */}
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                      aiEngineStatus?.configured
+                        ? "border-emerald-200 bg-emerald-50/70 text-emerald-950"
+                        : "border-amber-200 bg-amber-50/80 text-amber-950"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold">
+                        {aiEngineStatus?.configured
+                          ? `Motor activo: ${aiEngineStatus.label}`
+                          : "Conecta Cloudflare Workers AI (Gratis)"}
+                      </span>
+                      <span className="font-mono text-[11px] font-bold">
+                        Cuota: {aiQuotaLeft}/10
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] opacity-85">
+                      {aiEngineStatus?.configured
+                        ? `${aiEngineStatus.freeTierInfo} · Modelo ${aiEngineStatus.model}`
+                        : "Agrega CLOUDFLARE_ACCOUNT_ID y CLOUDFLARE_API_TOKEN en .env.local (10.000 neurons/día gratis, genera y edita hasta 4 imágenes con FLUX.2 Klein 4B)."}
+                    </p>
                   </div>
+
+                  {/* Mode Switch: Generate vs Edit/Combine */}
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-zinc-200 bg-zinc-100 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setAiMode("generate")}
+                      className={`rounded-lg px-3 py-2 text-xs font-bold transition ${
+                        aiMode === "generate"
+                          ? "bg-white text-zinc-950 shadow-xs"
+                          : "text-zinc-600 hover:text-zinc-950"
+                      }`}
+                    >
+                      Crear desde cero
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAiMode("edit")}
+                      className={`rounded-lg px-3 py-2 text-xs font-bold transition ${
+                        aiMode === "edit"
+                          ? "bg-zinc-950 text-white shadow-xs"
+                          : "text-zinc-600 hover:text-zinc-950"
+                      }`}
+                    >
+                      Editar / Combinar
+                    </button>
+                  </div>
+
+                  {/* Multi-Image Reference Panel (Edit Mode) */}
+                  {aiMode === "edit" && (
+                    <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-zinc-900">
+                          Imágenes de referencia (máx. 4)
+                        </span>
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          FLUX.2 image0..image3
+                        </span>
+                      </div>
+
+                      <label className="flex items-center gap-2.5 rounded-xl border border-zinc-200 bg-white p-2.5 text-xs cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={aiUseCanvasAsRef}
+                          onChange={(e) => setAiUseCanvasAsRef(e.target.checked)}
+                          className="accent-orange-600"
+                        />
+                        {imageLayer.src && (
+                          <img
+                            src={imageLayer.src}
+                            alt="Arte actual"
+                            className="h-9 w-9 rounded-lg border border-zinc-200 object-cover"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-bold text-zinc-900">
+                            Usar diseño actual del lienzo (image0)
+                          </p>
+                          <p className="truncate text-[10px] text-zinc-500">
+                            {imageLayer.name}
+                          </p>
+                        </div>
+                      </label>
+
+                      {/* Uploaded Additional Reference Images */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {aiUploadedRefs.map((ref, idx) => (
+                          <div
+                            key={ref.id}
+                            className="relative h-14 w-14 overflow-hidden rounded-xl border border-zinc-300 bg-white"
+                          >
+                            <img
+                              src={ref.dataUrl}
+                              alt={ref.name}
+                              className="h-full w-full object-cover"
+                            />
+                            <span className="absolute bottom-0 left-0 bg-zinc-950/80 px-1 font-mono text-[8px] text-white">
+                              img{aiUseCanvasAsRef ? idx + 1 : idx}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAiUploadedRefs((prev) =>
+                                  prev.filter((r) => r.id !== ref.id)
+                                )
+                              }
+                              aria-label="Quitar referencia"
+                              className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-zinc-950/85 text-white hover:bg-red-600"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        ))}
+
+                        {aiUploadedRefs.length < 3 && (
+                          <label className="flex h-14 cursor-pointer items-center gap-1.5 rounded-xl border border-dashed border-zinc-400 bg-white px-3 text-[11px] font-bold text-zinc-700 hover:border-zinc-950">
+                            <ImagePlus className="h-4 w-4 text-orange-600" />
+                            + Subir imagen
+                            <input
+                              type="file"
+                              multiple
+                              accept="image/png,image/jpeg,image/webp"
+                              onChange={handleAiReferenceUpload}
+                              className="hidden"
+                            />
+                          </label>
+                        )}
+                      </div>
+
+                      {/* Quick Edit Suggestion Chips */}
+                      <div className="flex flex-wrap gap-1.5">
+                        {QUICK_EDIT_PROMPTS.map((chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            onClick={() => setAiPrompt(chip)}
+                            className="rounded-lg border border-zinc-200 bg-white px-2 py-1 text-left text-[10px] font-medium text-zinc-700 hover:border-zinc-950"
+                          >
+                            {chip.slice(0, 44)}...
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div>
                     <label className="text-xs font-bold text-zinc-800">
-                      1. Selecciona el estilo visual
+                      1. Estilo gráfico de estampado
                     </label>
                     <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                       {AI_STYLE_PRESETS.map((preset) => (
@@ -1258,7 +1479,9 @@ export function Studio2DEditor() {
                           type="button"
                           onClick={() => {
                             setAiStyle(preset.id);
-                            setAiPrompt(preset.suggestedPrompt);
+                            if (aiMode === "generate") {
+                              setAiPrompt(preset.suggestedPrompt);
+                            }
                           }}
                           className={`rounded-xl border p-2.5 text-left transition ${
                             aiStyle === preset.id
@@ -1296,17 +1519,23 @@ export function Studio2DEditor() {
 
                   <div>
                     <label className="text-xs font-bold text-zinc-800">
-                      2. Describe tu diseño (texto, motivo o concepto)
+                      {aiMode === "edit"
+                        ? "2. ¿Qué quieres editar o combinar en las imágenes?"
+                        : "2. Describe la imagen que quieres crear"}
                     </label>
                     <textarea
                       rows={3}
                       value={aiPrompt}
                       onChange={(e) => setAiPrompt(e.target.value)}
-                      placeholder="Ej: Moto deportiva estilo Tokyo Drift con mi nombre Camilo..."
+                      placeholder={
+                        aiMode === "edit"
+                          ? "Ej: Agrega nubes rojas estilo Akatsuki detrás del carro y deja el fondo blanco limpio para camiseta..."
+                          : "Ej: Guerrero anime samurai junto a un Toyota Supra rosa con cerezos, fondo limpio para estampar..."
+                      }
                       className="mt-1.5 w-full rounded-xl border border-zinc-300 bg-white p-3 text-xs text-zinc-900 focus:border-zinc-950 focus:outline-none"
                     />
                     <p className="mt-1 text-[10px] text-zinc-500">
-                      Incluye filtro automático de moderación de marcas registradas. El resultado cae directamente como capa editable en tu {product.shortName}.
+                      Tu descripción en español se traduce y optimiza automáticamente para generar arte limpio sin fondo de prenda listo para tu {product.shortName}.
                     </p>
                   </div>
 
@@ -1324,9 +1553,45 @@ export function Studio2DEditor() {
                   >
                     <Wand2 className="h-4 w-4" />
                     {aiLoading
-                      ? "Generando arte HD..."
-                      : "Generar y aplicar al lienzo"}
+                      ? aiMode === "edit"
+                        ? "Editando con FLUX.2 (4–8 s)..."
+                        : "Generando imagen real (4–8 s)..."
+                      : aiMode === "edit"
+                        ? "Editar / Combinar y aplicar al lienzo"
+                        : "Generar imagen real y aplicar"}
                   </button>
+
+                  {/* Session AI Generation History */}
+                  {aiHistory.length > 0 && (
+                    <div className="pt-2 border-t border-zinc-200">
+                      <p className="text-[11px] font-bold text-zinc-700">
+                        Variaciones generadas en esta sesión
+                      </p>
+                      <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
+                        {aiHistory.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() =>
+                              setImageLayer((prev) => ({
+                                ...prev,
+                                src: item.src,
+                                visible: true,
+                              }))
+                            }
+                            title={item.prompt}
+                            className="h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-zinc-300 bg-white hover:border-orange-600"
+                          >
+                            <img
+                              src={item.src}
+                              alt={item.prompt}
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
