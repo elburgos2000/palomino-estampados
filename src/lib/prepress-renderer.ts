@@ -217,9 +217,15 @@ export async function renderPrepressAssetDataUrl(
   const innerH = heightPx - bleedPx * 2;
   const scaleFactor = innerW / 320;
 
-  for (const layer of design.layers) {
+  for (let idx = 0; idx < design.layers.length; idx++) {
+    const layer = design.layers[idx];
     if (layer.type === "image") {
-      await drawImageLayer(ctx, layer, innerX, innerY, innerW, innerH, "source-over");
+      // Preserve intentional layer-to-layer blend modes (multiply/screen/darken) on upper layers
+      const op: GlobalCompositeOperation =
+        idx === 0 || layer.blendMode === "normal"
+          ? "source-over"
+          : (layer.blendMode as GlobalCompositeOperation);
+      await drawImageLayer(ctx, layer, innerX, innerY, innerW, innerH, op);
     } else if (layer.type === "shape") {
       await drawShapeLayer(ctx, layer, innerX, innerY, innerW, innerH, "source-over");
     } else {

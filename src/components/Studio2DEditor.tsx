@@ -10,7 +10,9 @@ import {
   ArrowRight,
   ArrowUp,
   ChevronLeft,
+  Combine,
   Copy,
+  Crop,
   Download,
   Eraser,
   Eye,
@@ -46,6 +48,7 @@ import {
 } from "@/data/catalog";
 import {
   DesignJsonV1Schema,
+  type BlendMode,
   type DesignJsonV1,
   type DesignLayer,
   type ImageLayer,
@@ -77,6 +80,7 @@ import {
 import { renderPrepressAssetDataUrl } from "@/lib/prepress-renderer";
 import { useCart } from "@/context/CartContext";
 import { ApplyToProductView } from "@/components/ApplyToProductView";
+import { ImageCropEraseModal } from "@/components/ImageCropEraseModal";
 
 type StudioStep = "design" | "products";
 type RailTool = "diseno" | "elementos" | "texto" | "subidos" | "ia" | "capas";
@@ -275,6 +279,7 @@ export function Studio2DEditor() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [bgAiProgress, setBgAiProgress] = useState<number>(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [cropEraseLayerId, setCropEraseLayerId] = useState<string | null>(null);
 
   // Direct Canvas Pointer Interaction
   const artboardRef = useRef<HTMLDivElement | null>(null);
@@ -730,6 +735,77 @@ export function Studio2DEditor() {
         true
       );
       showToast("Contorno sticker blanco aplicado.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  /**
+   * Flattens all visible layers into 1 unified transparent PNG so the user can apply
+   * a single unified filter/color-match or sticker outline across the whole composition.
+   */
+  const handleMergeAllLayers = async () => {
+    if (layers.length < 2) {
+      showToast("Necesitas al menos 2 capas para fusionarlas en una sola.");
+      return;
+    }
+    setBusyAction("merge");
+    try {
+      const ratioSpec = RATIO_META[artboardRatio];
+      const tempDesign = DesignJsonV1Schema.parse({
+        version: "1.0",
+        designId: `dsn-merged-${Date.now().toString(36)}`,
+        templateId: null,
+        skuId: initialBlank.id,
+        colorId: initialBlank.colors[0].id,
+        sizeCode: initialBlank.sizes[0].code,
+        printSpec: {
+          widthMm: ratioSpec.widthMm,
+          heightMm: ratioSpec.heightMm,
+          bleedMm: 0,
+          safeMarginMm: 0,
+          targetDpi: 300,
+        },
+        layers,
+        aiMeta,
+        updatedAt: new Date().toISOString(),
+      });
+      const rendered = await renderPrepressAssetDataUrl(tempDesign, {
+        includeCropMarks: false,
+        maxDimensionPx: 1600,
+      });
+
+      const mergedLayer: ImageLayer = {
+        id: uid("merged"),
+        type: "image",
+        name: `${designTitle} (Fusionado)`,
+        src: rendered.dataUrl,
+        naturalWidth: rendered.exportedWidthPx,
+        naturalHeight: rendered.exportedHeightPx,
+        x: 50,
+        y: 50,
+        scale: 1,
+        rotation: 0,
+        opacity: 1,
+        blendMode: "normal",
+        flipX: false,
+        flipY: false,
+        brightness: 100,
+        contrast: 100,
+        saturate: 100,
+        grayscale: 0,
+        sepia: 0,
+        maskShape: "none",
+        visible: true,
+        locked: false,
+      };
+      commitLayers(() => [mergedLayer]);
+      setSelectedLayerId(mergedLayer.id);
+      showToast(
+        "Capas fusionadas en 1 sola imagen. Ahora puedes aplicar un filtro unificado o + Sticker (Ctrl+Z para separar)."
+      );
+    } catch {
+      showToast("No se pudieron fusionar las capas.");
     } finally {
       setBusyAction(null);
     }
@@ -1614,11 +1690,24 @@ export function Studio2DEditor() {
 
                 {/* DRAWER: CAPAS (STACK MANAGER) */}
                 {activeRail === "capas" && (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <p className="text-[11px] text-zinc-500">
-                      Arrastra en el lienzo o reordena aquí el frente y fondo de
-                      cada elemento ({layers.length} capas).
+                      Reordena el frente y fondo de cada elemento ({layers.length}{" "}
+                      capas) o únelas en 1 sola imagen para igualar filtros y color.
                     </p>
+                    {layers.length >= 2 && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={handleMergeAllLayers}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-zinc-950 px-3 py-2.5 text-xs font-bold text-white transition hover:bg-violet-600 disabled:opacity-50"
+                      >
+                        <Combine className="h-3.5 w-3.5 text-cyan-400" />
+                        {busyAction === "merge"
+                          ? "Fusionando capas..."
+                          : "Unir todas las capas en 1 imagen"}
+                      </button>
+                    )}
                     {[...layers].reverse().map((layer) => {
                       const active = selectedLayerId === layer.id;
                       return (
@@ -1731,6 +1820,15 @@ export function Studio2DEditor() {
                   <button
                     type="button"
                     disabled={busyAction !== null}
+                    onClick={() => setCropEraseLayerId(selectedLayer.id)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-zinc-950 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-orange-600"
+                  >
+                    <Crop className="h-3.5 w-3.5 text-cyan-400" />
+                    Recortar / Borrar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
                     onClick={() => handleRemoveWhiteBg(selectedLayer)}
                     className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100"
                   >
@@ -1757,6 +1855,56 @@ export function Studio2DEditor() {
                   </button>
 
                   <div className="h-5 w-px shrink-0 bg-zinc-200" />
+
+                  <select
+                    aria-label="Modo de mezcla entre capas"
+                    value={selectedLayer.blendMode}
+                    onChange={(e) =>
+                      updateLayer(
+                        selectedLayer.id,
+                        { blendMode: e.target.value as BlendMode },
+                        true
+                      )
+                    }
+                    className="shrink-0 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-zinc-800"
+                  >
+                    <option value="normal">Mezcla: Normal</option>
+                    <option value="multiply">Mezcla: Fundir (Multiply)</option>
+                    <option value="darken">Mezcla: Oscurecer</option>
+                    <option value="screen">Mezcla: Iluminar (Screen)</option>
+                  </select>
+
+                  <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 px-2 py-1">
+                    <span className="text-[10px] font-semibold text-zinc-500">
+                      Opac.
+                    </span>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={1}
+                      step={0.05}
+                      value={selectedLayer.opacity}
+                      onChange={(e) =>
+                        updateLayer(selectedLayer.id, {
+                          opacity: Number(e.target.value),
+                        })
+                      }
+                      className="w-16 accent-violet-600"
+                    />
+                  </div>
+
+                  {layers.length >= 2 && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={handleMergeAllLayers}
+                      title="Unir todas las capas en 1 sola imagen"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] font-bold text-violet-800 hover:bg-violet-100"
+                    >
+                      <Combine className="h-3.5 w-3.5" />
+                      Unir capas
+                    </button>
+                  )}
 
                   <select
                     aria-label="Recorte en forma"
@@ -2087,6 +2235,7 @@ export function Studio2DEditor() {
                           height: `${82 * layer.scale}%`,
                           transform: `translate(-50%, -50%) rotate(${layer.rotation}deg)`,
                           opacity: layer.opacity,
+                          mixBlendMode: layer.blendMode,
                         }
                       : layer.type === "shape"
                         ? {
@@ -2274,6 +2423,36 @@ export function Studio2DEditor() {
           </div>
         </div>
       )}
+
+      {/* Soft Eraser, Streetwear Bottom Fade & Rectangle Crop Modal */}
+      {(() => {
+        const cropTarget = layers.find(
+          (l): l is ImageLayer => l.id === cropEraseLayerId && l.type === "image"
+        );
+        if (!cropTarget) return null;
+        return (
+          <ImageCropEraseModal
+            open={true}
+            src={cropTarget.src}
+            layerName={cropTarget.name}
+            onClose={() => setCropEraseLayerId(null)}
+            onApply={(res) => {
+              updateLayer(
+                cropTarget.id,
+                {
+                  src: res.dataUrl,
+                  naturalWidth: res.width,
+                  naturalHeight: res.height,
+                },
+                true
+              );
+              showToast(
+                "Recorte y borrado aplicados a la capa (Ctrl+Z para deshacer)."
+              );
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }
