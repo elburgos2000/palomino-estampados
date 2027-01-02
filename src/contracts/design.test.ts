@@ -11,6 +11,7 @@ import {
   DESIGN_TEMPLATES,
   getEffectivePrintSpec,
 } from "@/data/catalog";
+import { buildShapeDataUrl, CANVA_SHAPE_PRESETS } from "@/lib/canva-elements";
 
 describe("Contratos de Preprensa 300 DPI y Semáforo", () => {
   it("calcula dimensiones exactas en píxeles a 300 DPI incluyendo sangrado para mug 11 oz", () => {
@@ -112,6 +113,21 @@ describe("Precios por volumen B2B y Validación de Catálogo", () => {
           visible: true,
         },
         {
+          id: "shape-1",
+          type: "shape" as const,
+          name: "Nube Anime Roja",
+          shapeKind: "akatsuki-cloud" as const,
+          fill: "#DC2626",
+          stroke: "#FFFFFF",
+          strokeWidth: 4,
+          x: 24,
+          y: 26,
+          scale: 0.45,
+          rotation: -8,
+          opacity: 1,
+          visible: true,
+        },
+        {
           id: "txt-1",
           type: "text" as const,
           name: "Subtítulo",
@@ -138,5 +154,18 @@ describe("Precios por volumen B2B y Validación de Catálogo", () => {
 
     const parsed = DesignJsonV1Schema.safeParse(payload);
     expect(parsed.success).toBe(true);
+  });
+
+  it("genera SVGs vectoriales válidos para todos los elementos tipo Canva", () => {
+    expect(CANVA_SHAPE_PRESETS.length).toBeGreaterThanOrEqual(12);
+    for (const preset of CANVA_SHAPE_PRESETS) {
+      const url = buildShapeDataUrl({
+        shapeKind: preset.kind,
+        fill: preset.defaultFill,
+        stroke: preset.defaultStroke,
+        strokeWidth: 5,
+      });
+      expect(url.startsWith("data:image/svg+xml;charset=utf-8,")).toBe(true);
+    }
   });
 });

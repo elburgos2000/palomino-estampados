@@ -1,6 +1,12 @@
-import type { DesignJsonV1, ImageLayer, TextLayer } from "@/contracts/design";
+import type {
+  DesignJsonV1,
+  ImageLayer,
+  ShapeLayer,
+  TextLayer,
+} from "@/contracts/design";
 import { calculatePrepressDimensionsPx } from "@/contracts/design";
 import type { BlankProduct, ProductColorVariant } from "@/data/catalog";
+import { buildShapeDataUrl } from "@/lib/canva-elements";
 
 const FONT_MAP: Record<TextLayer["fontFamily"], string> = {
   display: '"Space Grotesk", "Inter", system-ui, sans-serif',
@@ -60,7 +66,10 @@ function drawTextLayer(
   const chars = Array.from(content);
   const sign = layer.curveAmount > 0 ? 1 : -1;
   const intensity = Math.abs(layer.curveAmount) / 100;
-  const radius = Math.max(fontSizePx * 1.4, (boxW * 1.35) / (intensity * 1.9 + 0.25));
+  const radius = Math.max(
+    fontSizePx * 1.4,
+    (boxW * 1.35) / (intensity * 1.9 + 0.25)
+  );
   const charWidths = chars.map(
     (ch) => ctx.measureText(ch).width + layer.letterSpacing * scaleFactor
   );
@@ -122,10 +131,44 @@ async function drawImageLayer(
 
   ctx.save();
   ctx.globalAlpha = layer.opacity;
-  ctx.globalCompositeOperation = overrideBlend ?? (layer.blendMode as GlobalCompositeOperation);
+  ctx.globalCompositeOperation =
+    overrideBlend ?? (layer.blendMode as GlobalCompositeOperation);
+  if ("filter" in ctx) {
+    ctx.filter = `brightness(${layer.brightness ?? 100}%) contrast(${
+      layer.contrast ?? 100
+    }%) saturate(${layer.saturate ?? 100}%)`;
+  }
   ctx.translate(cx, cy);
   ctx.rotate((layer.rotation * Math.PI) / 180);
+  ctx.scale(layer.flipX ? -1 : 1, layer.flipY ? -1 : 1);
   ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+}
+
+async function drawShapeLayer(
+  ctx: CanvasRenderingContext2D,
+  layer: ShapeLayer,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  overrideBlend?: GlobalCompositeOperation
+) {
+  if (!layer.visible) return;
+  const img = await loadImage(buildShapeDataUrl(layer));
+  const baseSide = Math.min(boxW, boxH) * 0.65;
+  const drawSide = baseSide * layer.scale;
+  const cx = boxX + (layer.x / 100) * boxW;
+  const cy = boxY + (layer.y / 100) * boxH;
+
+  ctx.save();
+  ctx.globalAlpha = layer.opacity;
+  if (overrideBlend) {
+    ctx.globalCompositeOperation = overrideBlend;
+  }
+  ctx.translate(cx, cy);
+  ctx.rotate((layer.rotation * Math.PI) / 180);
+  ctx.drawImage(img, -drawSide / 2, -drawSide / 2, drawSide, drawSide);
   ctx.restore();
 }
 
@@ -145,7 +188,10 @@ export async function renderPrepressAssetDataUrl(
 }> {
   const fullDims = calculatePrepressDimensionsPx(design.printSpec);
   const maxDim = options?.maxDimensionPx ?? 2400;
-  const downscale = Math.min(1, maxDim / Math.max(fullDims.widthPx, fullDims.heightPx));
+  const downscale = Math.min(
+    1,
+    maxDim / Math.max(fullDims.widthPx, fullDims.heightPx)
+  );
 
   const widthPx = Math.max(300, Math.round(fullDims.widthPx * downscale));
   const heightPx = Math.max(300, Math.round(fullDims.heightPx * downscale));
@@ -157,7 +203,6 @@ export async function renderPrepressAssetDataUrl(
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("No se pudo inicializar el contexto 2D de preprensa.");
 
-  // Transparent background for clean DTF / Sublimation RIP output
   ctx.clearRect(0, 0, widthPx, heightPx);
 
   const innerX = bleedPx;
@@ -169,6 +214,8 @@ export async function renderPrepressAssetDataUrl(
   for (const layer of design.layers) {
     if (layer.type === "image") {
       await drawImageLayer(ctx, layer, innerX, innerY, innerW, innerH, "source-over");
+    } else if (layer.type === "shape") {
+      await drawShapeLayer(ctx, layer, innerX, innerY, innerW, innerH, "source-over");
     } else {
       drawTextLayer(ctx, layer, innerX, innerY, innerW, innerH, scaleFactor);
     }
@@ -179,7 +226,6 @@ export async function renderPrepressAssetDataUrl(
     ctx.strokeStyle = "#0EA5E9";
     ctx.lineWidth = Math.max(2, Math.round(widthPx * 0.0018));
     const mark = Math.max(12, Math.round(bleedPx * 0.85));
-    // Top-left, top-right, bottom-left, bottom-right trim marks
     const corners: [number, number, number, number][] = [
       [innerX, innerY, -1, -1],
       [innerX + innerW, innerY, 1, -1],
@@ -243,12 +289,13 @@ export async function renderMockupPreviewDataUrl(
   for (const layer of design.layers) {
     if (layer.type === "image") {
       await drawImageLayer(ctx, layer, bx, by, bw, bh, effectiveBlend);
+    } else if (layer.type === "shape") {
+      await drawShapeLayer(ctx, layer, bx, by, bw, bh, effectiveBlend);
     } else {
       drawTextLayer(ctx, layer, bx, by, bw, bh, scaleFactor);
     }
   }
 
-  // Subtle realistic specular highlight for cylindrical ceramic/steel blanks
   if (box.cylindricalCurve) {
     const grad = ctx.createLinearGradient(bx, by, bx + bw, by);
     grad.addColorStop(0, "rgba(0,0,0,0.14)");

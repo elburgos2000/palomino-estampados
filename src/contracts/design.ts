@@ -9,6 +9,23 @@ export const BlendModeSchema = z.enum([
 
 export type BlendMode = z.infer<typeof BlendModeSchema>;
 
+export const ShapeKindSchema = z.enum([
+  "circle",
+  "rounded-rect",
+  "star",
+  "shield",
+  "crown",
+  "lightning",
+  "heart",
+  "cross",
+  "akatsuki-cloud",
+  "sun-burst",
+  "frame-border",
+  "ribbon-banner",
+]);
+
+export type ShapeKind = z.infer<typeof ShapeKindSchema>;
+
 export const ImageLayerSchema = z.object({
   id: z.string().min(1),
   type: z.literal("image"),
@@ -22,7 +39,30 @@ export const ImageLayerSchema = z.object({
   rotation: z.number().min(-180).max(180),
   opacity: z.number().min(0.1).max(1),
   blendMode: BlendModeSchema,
+  flipX: z.boolean().default(false),
+  flipY: z.boolean().default(false),
+  brightness: z.number().min(50).max(160).default(100),
+  contrast: z.number().min(50).max(160).default(100),
+  saturate: z.number().min(0).max(200).default(100),
   visible: z.boolean(),
+  locked: z.boolean().default(false),
+});
+
+export const ShapeLayerSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("shape"),
+  name: z.string().min(1),
+  shapeKind: ShapeKindSchema,
+  fill: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  stroke: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  strokeWidth: z.number().min(0).max(16).default(4),
+  x: z.number().min(-100).max(200),
+  y: z.number().min(-100).max(200),
+  scale: z.number().min(0.15).max(3).default(0.55),
+  rotation: z.number().min(-180).max(180).default(0),
+  opacity: z.number().min(0.1).max(1).default(1),
+  visible: z.boolean(),
+  locked: z.boolean().default(false),
 });
 
 export const TextLayerSchema = z.object({
@@ -45,14 +85,17 @@ export const TextLayerSchema = z.object({
   rotation: z.number().min(-180).max(180).default(0),
   opacity: z.number().min(0.1).max(1).default(1),
   visible: z.boolean(),
+  locked: z.boolean().default(false),
 });
 
 export const DesignLayerSchema = z.discriminatedUnion("type", [
   ImageLayerSchema,
+  ShapeLayerSchema,
   TextLayerSchema,
 ]);
 
 export type ImageLayer = z.infer<typeof ImageLayerSchema>;
+export type ShapeLayer = z.infer<typeof ShapeLayerSchema>;
 export type TextLayer = z.infer<typeof TextLayerSchema>;
 export type DesignLayer = z.infer<typeof DesignLayerSchema>;
 
