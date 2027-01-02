@@ -324,7 +324,19 @@ export async function removeBackgroundWithAiBrowser(
 ): Promise<{ dataUrl: string; width: number; height: number }> {
   const { removeBackground } = await import("@imgly/background-removal");
 
-  const blob = await removeBackground(src, {
+  // Always pass a real Blob so @imgly never resolves relative paths like /samples/... against staticimgly.com
+  const resolvedUrl =
+    src.startsWith("data:") || src.startsWith("blob:") || src.startsWith("http")
+      ? src
+      : new URL(src, window.location.origin).href;
+
+  const sourceResp = await fetch(resolvedUrl);
+  if (!sourceResp.ok) {
+    throw new Error(`No se pudo cargar la imagen origen (HTTP ${sourceResp.status}).`);
+  }
+  const inputBlob = await sourceResp.blob();
+
+  const blob = await removeBackground(inputBlob, {
     model: "isnet_quint8",
     device: "cpu",
     output: {
