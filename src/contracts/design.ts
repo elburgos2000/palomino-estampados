@@ -26,6 +26,17 @@ export const ShapeKindSchema = z.enum([
 
 export type ShapeKind = z.infer<typeof ShapeKindSchema>;
 
+export const ImageMaskShapeSchema = z.enum([
+  "none",
+  "circle",
+  "rounded",
+  "heart",
+  "shield",
+  "hexagon",
+]);
+
+export type ImageMaskShape = z.infer<typeof ImageMaskShapeSchema>;
+
 export const ImageLayerSchema = z.object({
   id: z.string().min(1),
   type: z.literal("image"),
@@ -44,6 +55,9 @@ export const ImageLayerSchema = z.object({
   brightness: z.number().min(50).max(160).default(100),
   contrast: z.number().min(50).max(160).default(100),
   saturate: z.number().min(0).max(200).default(100),
+  grayscale: z.number().min(0).max(100).default(0),
+  sepia: z.number().min(0).max(100).default(0),
+  maskShape: ImageMaskShapeSchema.default("none"),
   visible: z.boolean(),
   locked: z.boolean().default(false),
 });

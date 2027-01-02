@@ -64,9 +64,15 @@ import {
   type AiStylePreset,
 } from "@/lib/ai-studio";
 import {
+  applyStickerOutlineDataUrl,
   buildShapeDataUrl,
   CANVA_SHAPE_PRESETS,
   CANVA_TEXT_PRESETS,
+  getCssClipPathForMask,
+  IMAGE_FILTER_PRESETS,
+  IMAGE_MASK_PRESETS,
+  removeBackgroundWithAiBrowser,
+  removeDarkBackgroundDataUrl,
   removeWhiteBackgroundDataUrl,
   type CanvaShapePreset,
   type TextStylePreset,
@@ -140,6 +146,9 @@ function createInitialLayers(
     brightness: 100,
     contrast: 100,
     saturate: 100,
+    grayscale: 0,
+    sepia: 0,
+    maskShape: "none",
     visible: true,
     locked: false,
   };
@@ -249,6 +258,7 @@ export function Studio2DEditor() {
 
   // Export & feedback
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [bgAiProgress, setBgAiProgress] = useState<number>(0);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   // Direct Canvas Pointer Interaction (Move / Resize / Rotate)
@@ -593,6 +603,9 @@ export function Studio2DEditor() {
             brightness: 100,
             contrast: 100,
             saturate: 100,
+            grayscale: 0,
+            sepia: 0,
+            maskShape: "none",
             visible: true,
             locked: false,
           };
@@ -608,6 +621,40 @@ export function Studio2DEditor() {
     };
     reader.readAsDataURL(file);
     e.target.value = "";
+  };
+
+  const handleRemoveBgAi = async (layer: ImageLayer) => {
+    setBusyAction("bg-ai");
+    setBgAiProgress(5);
+    setStatusMessage(
+      "Cargando motor IA local en tu navegador para recortar el fondo de la foto..."
+    );
+    try {
+      const cleaned = await removeBackgroundWithAiBrowser(
+        layer.src,
+        (pct) => setBgAiProgress(pct)
+      );
+      updateLayer(
+        layer.id,
+        {
+          src: cleaned.dataUrl,
+          naturalWidth: cleaned.width,
+          naturalHeight: cleaned.height,
+          blendMode: "normal",
+        },
+        true
+      );
+      setStatusMessage(
+        "Fondo eliminado con IA (PNG transparente real listo para camisetas claras, oscuras y mugs)."
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "No se pudo recortar el fondo.";
+      setStatusMessage(`Error al quitar fondo con IA: ${msg}`);
+    } finally {
+      setBusyAction(null);
+      setBgAiProgress(0);
+    }
   };
 
   const handleRemoveWhiteBg = async (layer: ImageLayer) => {
@@ -628,7 +675,53 @@ export function Studio2DEditor() {
         "Fondo blanco eliminado (PNG transparente listo para prendas oscuras y DTF)."
       );
     } catch {
-      setStatusMessage("No se pudo procesar el fondo de esta imagen.");
+      setStatusMessage("No se pudo procesar el fondo blanco de esta imagen.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRemoveDarkBg = async (layer: ImageLayer) => {
+    setBusyAction("bg-dark");
+    try {
+      const cleaned = await removeDarkBackgroundDataUrl(layer.src);
+      updateLayer(
+        layer.id,
+        {
+          src: cleaned.dataUrl,
+          naturalWidth: cleaned.width,
+          naturalHeight: cleaned.height,
+          blendMode: "normal",
+        },
+        true
+      );
+      setStatusMessage(
+        "Fondo negro eliminado (PNG transparente listo para camisetas blancas y mugs)."
+      );
+    } catch {
+      setStatusMessage("No se pudo procesar el fondo oscuro de esta imagen.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleStickerOutline = async (layer: ImageLayer) => {
+    setBusyAction("sticker-outline");
+    try {
+      const outlined = await applyStickerOutlineDataUrl(layer.src, "#FFFFFF", 14);
+      updateLayer(
+        layer.id,
+        {
+          src: outlined.dataUrl,
+          naturalWidth: outlined.width,
+          naturalHeight: outlined.height,
+          blendMode: "normal",
+        },
+        true
+      );
+      setStatusMessage("Contorno sticker blanco aplicado alrededor del recorte.");
+    } catch {
+      setStatusMessage("No se pudo aplicar el contorno sticker.");
     } finally {
       setBusyAction(null);
     }
@@ -667,6 +760,9 @@ export function Studio2DEditor() {
         brightness: 100,
         contrast: 100,
         saturate: 100,
+        grayscale: 0,
+        sepia: 0,
+        maskShape: "none",
         visible: true,
         locked: false,
       };
@@ -778,6 +874,9 @@ export function Studio2DEditor() {
         brightness: 100,
         contrast: 100,
         saturate: 100,
+        grayscale: 0,
+        sepia: 0,
+        maskShape: "none",
         visible: true,
         locked: false,
       };
@@ -1408,7 +1507,8 @@ export function Studio2DEditor() {
                             transform: `scaleX(${layer.flipX ? -1 : 1}) scaleY(${
                               layer.flipY ? -1 : 1
                             })`,
-                            filter: `brightness(${layer.brightness}%) contrast(${layer.contrast}%) saturate(${layer.saturate}%)`,
+                            filter: `brightness(${layer.brightness}%) contrast(${layer.contrast}%) saturate(${layer.saturate}%) grayscale(${layer.grayscale ?? 0}%) sepia(${layer.sepia ?? 0}%)`,
+                            clipPath: getCssClipPathForMask(layer.maskShape),
                           }}
                         />
                       )}
@@ -1657,31 +1757,114 @@ export function Studio2DEditor() {
                       {/* IMAGE INSPECTOR */}
                       {selectedLayer.type === "image" && (
                         <div className="space-y-3">
-                          <div className="grid grid-cols-2 gap-2">
+                          {/* Primary AI Background Removal (Free in-browser ONNX) */}
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => handleRemoveBgAi(selectedLayer)}
+                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-orange-600 px-3 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-orange-700 disabled:opacity-60"
+                          >
+                            <Sparkles className="h-4 w-4" />
+                            {busyAction === "bg-ai"
+                              ? `Quitando fondo con IA (${bgAiProgress}%)...`
+                              : "Quitar fondo con IA (Cualquier foto · Gratis)"}
+                          </button>
+
+                          {busyAction === "bg-ai" && (
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200">
+                              <div
+                                className="h-full bg-orange-600 transition-all duration-300"
+                                style={{ width: `${Math.max(8, bgAiProgress)}%` }}
+                              />
+                            </div>
+                          )}
+
+                          {/* Fast 1-click Chroma & Sticker tools */}
+                          <div className="grid grid-cols-3 gap-1.5">
                             <button
                               type="button"
                               disabled={busyAction !== null}
                               onClick={() => handleRemoveWhiteBg(selectedLayer)}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-zinc-950 px-3 py-2 text-[11px] font-bold text-white hover:bg-orange-600 disabled:opacity-50"
+                              className="inline-flex items-center justify-center gap-1 rounded-xl border border-zinc-300 bg-white px-2 py-2 text-[10px] font-bold text-zinc-900 hover:border-zinc-950 disabled:opacity-50"
                             >
-                              <Eraser className="h-3.5 w-3.5 text-orange-400" />
-                              {busyAction === "bg-remove"
-                                ? "Limpiando..."
-                                : "Quitar fondo blanco"}
+                              <Eraser className="h-3 w-3 text-orange-600" />
+                              Sin blanco
                             </button>
-                            <label className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 py-2 text-[11px] font-bold text-zinc-800 hover:border-zinc-950">
-                              <ImagePlus className="h-3.5 w-3.5" />
-                              Reemplazar foto
-                              <input
-                                type="file"
-                                accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                                onChange={(e) => handleFileUploadLayer(e, true)}
-                                className="hidden"
-                              />
-                            </label>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => handleRemoveDarkBg(selectedLayer)}
+                              className="inline-flex items-center justify-center gap-1 rounded-xl border border-zinc-300 bg-white px-2 py-2 text-[10px] font-bold text-zinc-900 hover:border-zinc-950 disabled:opacity-50"
+                            >
+                              <Eraser className="h-3 w-3 text-zinc-700" />
+                              Sin negro
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => handleStickerOutline(selectedLayer)}
+                              className="inline-flex items-center justify-center gap-1 rounded-xl border border-zinc-300 bg-white px-2 py-2 text-[10px] font-bold text-zinc-900 hover:border-zinc-950 disabled:opacity-50"
+                            >
+                              <Wand2 className="h-3 w-3 text-sky-600" />
+                              + Sticker
+                            </button>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-2">
+                          {/* Shape Masking / Crop */}
+                          <div>
+                            <span className="text-[11px] font-semibold text-zinc-600">
+                              Recorte en forma (Máscara)
+                            </span>
+                            <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                              {IMAGE_MASK_PRESETS.map((m) => (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateLayer(
+                                      selectedLayer.id,
+                                      { maskShape: m.id },
+                                      true
+                                    )
+                                  }
+                                  className={`rounded-lg border px-2 py-1.5 text-[10px] font-bold transition ${
+                                    (selectedLayer.maskShape ?? "none") === m.id
+                                      ? "border-zinc-950 bg-zinc-950 text-white"
+                                      : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-400"
+                                  }`}
+                                >
+                                  {m.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {/* 1-Click Color Filter Presets */}
+                          <div>
+                            <span className="text-[11px] font-semibold text-zinc-600">
+                              Filtros rápidos de estampado
+                            </span>
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                              {IMAGE_FILTER_PRESETS.map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateLayer(
+                                      selectedLayer.id,
+                                      preset.values,
+                                      true
+                                    )
+                                  }
+                                  className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[10px] font-bold text-zinc-700 hover:border-zinc-950 hover:text-zinc-950"
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1.5">
                             <button
                               type="button"
                               onClick={() =>
@@ -1691,7 +1874,7 @@ export function Studio2DEditor() {
                                   true
                                 )
                               }
-                              className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                              className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-semibold ${
                                 selectedLayer.flipX
                                   ? "border-zinc-950 bg-zinc-950 text-white"
                                   : "border-zinc-200 bg-white text-zinc-700"
@@ -1709,7 +1892,7 @@ export function Studio2DEditor() {
                                   true
                                 )
                               }
-                              className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                              className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[10px] font-semibold ${
                                 selectedLayer.flipY
                                   ? "border-zinc-950 bg-zinc-950 text-white"
                                   : "border-zinc-200 bg-white text-zinc-700"
@@ -1718,6 +1901,16 @@ export function Studio2DEditor() {
                               <FlipVertical2 className="h-3.5 w-3.5" />
                               Voltear V
                             </button>
+                            <label className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-zinc-700 hover:border-zinc-950">
+                              <ImagePlus className="h-3.5 w-3.5" />
+                              Cambiar
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                                onChange={(e) => handleFileUploadLayer(e, true)}
+                                className="hidden"
+                              />
+                            </label>
                           </div>
 
                           {/* Image Filters (Brightness, Contrast, Saturation) */}
@@ -2523,6 +2716,9 @@ export function Studio2DEditor() {
                                 brightness: 100,
                                 contrast: 100,
                                 saturate: 100,
+                                grayscale: 0,
+                                sepia: 0,
+                                maskShape: "none",
                                 visible: true,
                                 locked: false,
                               };

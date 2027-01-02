@@ -6,7 +6,10 @@ import type {
 } from "@/contracts/design";
 import { calculatePrepressDimensionsPx } from "@/contracts/design";
 import type { BlankProduct, ProductColorVariant } from "@/data/catalog";
-import { buildShapeDataUrl } from "@/lib/canva-elements";
+import {
+  applyCanvasMaskClip,
+  buildShapeDataUrl,
+} from "@/lib/canva-elements";
 
 const FONT_MAP: Record<TextLayer["fontFamily"], string> = {
   display: '"Space Grotesk", "Inter", system-ui, sans-serif',
@@ -136,11 +139,14 @@ async function drawImageLayer(
   if ("filter" in ctx) {
     ctx.filter = `brightness(${layer.brightness ?? 100}%) contrast(${
       layer.contrast ?? 100
-    }%) saturate(${layer.saturate ?? 100}%)`;
+    }%) saturate(${layer.saturate ?? 100}%) grayscale(${
+      layer.grayscale ?? 0
+    }%) sepia(${layer.sepia ?? 0}%)`;
   }
   ctx.translate(cx, cy);
   ctx.rotate((layer.rotation * Math.PI) / 180);
   ctx.scale(layer.flipX ? -1 : 1, layer.flipY ? -1 : 1);
+  applyCanvasMaskClip(ctx, layer.maskShape, -drawW / 2, -drawH / 2, drawW, drawH);
   ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
   ctx.restore();
 }

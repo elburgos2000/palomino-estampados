@@ -1,4 +1,10 @@
-import type { ShapeKind, ShapeLayer, TextLayer } from "@/contracts/design";
+import type {
+  ImageLayer,
+  ImageMaskShape,
+  ShapeKind,
+  ShapeLayer,
+  TextLayer,
+} from "@/contracts/design";
 
 export interface CanvaShapePreset {
   kind: ShapeKind;
@@ -258,3 +264,298 @@ export async function removeWhiteBackgroundDataUrl(
     height: canvas.height,
   };
 }
+
+/**
+ * Browser-side utility: converts pure/near-black background pixels into transparent PNG alpha.
+ * Ideal for placing dark-background streetwear / meme graphics cleanly onto WHITE shirts or mugs.
+ */
+export async function removeDarkBackgroundDataUrl(
+  src: string,
+  threshold = 30
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.crossOrigin = "anonymous";
+    el.onload = () => resolve(el);
+    el.onerror = reject;
+    el.src = src;
+  });
+
+  const canvas = document.createElement("canvas");
+  canvas.width = img.naturalWidth || 1024;
+  canvas.height = img.naturalHeight || 1024;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("No se pudo iniciar el procesador de fondo oscuro.");
+
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const data = imageData.data;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const lum = (r + g + b) / 3;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+
+    if (lum <= threshold && chroma < 24) {
+      data[i + 3] = 0;
+    } else if (lum <= threshold + 22 && chroma < 22) {
+      const factor = (lum - threshold) / 22;
+      data[i + 3] = Math.round(data[i + 3] * Math.max(0, Math.min(1, factor)));
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+  return {
+    dataUrl: canvas.toDataURL("image/png"),
+    width: canvas.width,
+    height: canvas.height,
+  };
+}
+
+/**
+ * 100% FREE client-side AI Background Removal using WebAssembly/ONNX (@imgly/background-removal).
+ * Works on ANY photo (people, motorcycles, cars, pets, complex scenes) with zero API keys or server cost.
+ */
+export async function removeBackgroundWithAiBrowser(
+  src: string,
+  onProgress?: (pct: number, stage: string) => void
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  const { removeBackground } = await import("@imgly/background-removal");
+
+  const blob = await removeBackground(src, {
+    progress: (key: string, current: number, total: number) => {
+      if (onProgress && total > 0) {
+        const pct = Math.min(99, Math.round((current / total) * 100));
+        onProgress(pct, key);
+      }
+    },
+  });
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result));
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+
+  const dims = await new Promise<{ width: number; height: number }>(
+    (resolve, reject) => {
+      const img = new Image();
+      img.onload = () =>
+        resolve({
+          width: img.naturalWidth || 1024,
+          height: img.naturalHeight || 1024,
+        });
+      img.onerror = reject;
+      img.src = dataUrl;
+    }
+  );
+
+  return { dataUrl, width: dims.width, height: dims.height };
+}
+
+/**
+ * Adds a crisp die-cut white (or custom) sticker halo outline around a transparent PNG cutout.
+ */
+export async function applyStickerOutlineDataUrl(
+  src: string,
+  outlineColor = "#FFFFFF",
+  thicknessPx = 14
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.crossOrigin = "anonymous";
+    el.onload = () => resolve(el);
+    el.onerror = reject;
+    el.src = src;
+  });
+
+  const pad = thicknessPx * 2;
+  const w = (img.naturalWidth || 1024) + pad * 2;
+  const h = (img.naturalHeight || 1024) + pad * 2;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("No se pudo aplicar borde sticker.");
+
+  // Solid silhouette canvas
+  const maskCanvas = document.createElement("canvas");
+  maskCanvas.width = img.naturalWidth || 1024;
+  maskCanvas.height = img.naturalHeight || 1024;
+  const mctx = maskCanvas.getContext("2d")!;
+  mctx.drawImage(img, 0, 0);
+  mctx.globalCompositeOperation = "source-in";
+  mctx.fillStyle = outlineColor;
+  mctx.fillRect(0, 0, maskCanvas.width, maskCanvas.height);
+
+  // Draw radial ring of silhouettes for smooth die-cut border
+  const steps = 24;
+  for (let i = 0; i < steps; i++) {
+    const angle = (i / steps) * Math.PI * 2;
+    const dx = Math.cos(angle) * thicknessPx;
+    const dy = Math.sin(angle) * thicknessPx;
+    ctx.drawImage(maskCanvas, pad + dx, pad + dy);
+  }
+
+  // Draw original image on top
+  ctx.drawImage(img, pad, pad);
+
+  return { dataUrl: canvas.toDataURL("image/png"), width: w, height: h };
+}
+
+export interface ImageMaskPreset {
+  id: ImageMaskShape;
+  label: string;
+  cssClipPath?: string;
+}
+
+export const IMAGE_MASK_PRESETS: ImageMaskPreset[] = [
+  { id: "none", label: "Original" },
+  { id: "circle", label: "Círculo", cssClipPath: "circle(48% at 50% 50%)" },
+  { id: "rounded", label: "Redondeado", cssClipPath: "inset(2% round 14%)" },
+  {
+    id: "hexagon",
+    label: "Hexágono",
+    cssClipPath: "polygon(50% 2%, 95% 26%, 95% 74%, 50% 98%, 5% 74%, 5% 26%)",
+  },
+  {
+    id: "shield",
+    label: "Escudo",
+    cssClipPath: "polygon(50% 3%, 92% 18%, 85% 68%, 50% 97%, 15% 68%, 8% 18%)",
+  },
+  {
+    id: "heart",
+    label: "Corazón",
+    cssClipPath:
+      "polygon(50% 92%, 12% 54%, 6% 30%, 22% 10%, 40% 14%, 50% 26%, 60% 14%, 78% 10%, 94% 30%, 88% 54%)",
+  },
+];
+
+export function getCssClipPathForMask(mask?: ImageMaskShape): string | undefined {
+  return IMAGE_MASK_PRESETS.find((m) => m.id === mask)?.cssClipPath;
+}
+
+export function applyCanvasMaskClip(
+  ctx: CanvasRenderingContext2D,
+  mask: ImageMaskShape | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+) {
+  if (!mask || mask === "none") return;
+
+  ctx.beginPath();
+  if (mask === "circle") {
+    const r = Math.min(w, h) * 0.48;
+    ctx.arc(x + w / 2, y + h / 2, r, 0, Math.PI * 2);
+  } else if (mask === "rounded") {
+    const r = Math.min(w, h) * 0.14;
+    ctx.roundRect(x + w * 0.02, y + h * 0.02, w * 0.96, h * 0.96, r);
+  } else if (mask === "hexagon") {
+    const pts: [number, number][] = [
+      [0.5, 0.02],
+      [0.95, 0.26],
+      [0.95, 0.74],
+      [0.5, 0.98],
+      [0.05, 0.74],
+      [0.05, 0.26],
+    ];
+    pts.forEach(([px, py], i) => {
+      if (i === 0) ctx.moveTo(x + px * w, y + py * h);
+      else ctx.lineTo(x + px * w, y + py * h);
+    });
+    ctx.closePath();
+  } else if (mask === "shield") {
+    const pts: [number, number][] = [
+      [0.5, 0.03],
+      [0.92, 0.18],
+      [0.85, 0.68],
+      [0.5, 0.97],
+      [0.15, 0.68],
+      [0.08, 0.18],
+    ];
+    pts.forEach(([px, py], i) => {
+      if (i === 0) ctx.moveTo(x + px * w, y + py * h);
+      else ctx.lineTo(x + px * w, y + py * h);
+    });
+    ctx.closePath();
+  } else if (mask === "heart") {
+    ctx.moveTo(x + w * 0.5, y + h * 0.92);
+    ctx.bezierCurveTo(
+      x + w * 0.04,
+      y + h * 0.62,
+      x + w * 0.02,
+      y + h * 0.16,
+      x + w * 0.3,
+      y + h * 0.14
+    );
+    ctx.bezierCurveTo(
+      x + w * 0.43,
+      y + h * 0.13,
+      x + w * 0.48,
+      y + h * 0.24,
+      x + w * 0.5,
+      y + h * 0.3
+    );
+    ctx.bezierCurveTo(
+      x + w * 0.52,
+      y + h * 0.24,
+      x + w * 0.57,
+      y + h * 0.13,
+      x + w * 0.7,
+      y + h * 0.14
+    );
+    ctx.bezierCurveTo(
+      x + w * 0.98,
+      y + h * 0.16,
+      x + w * 0.96,
+      y + h * 0.62,
+      x + w * 0.5,
+      y + h * 0.92
+    );
+    ctx.closePath();
+  }
+  ctx.clip();
+}
+
+export interface ImageFilterPreset {
+  id: string;
+  label: string;
+  values: Pick<
+    ImageLayer,
+    "brightness" | "contrast" | "saturate" | "grayscale" | "sepia"
+  >;
+}
+
+export const IMAGE_FILTER_PRESETS: ImageFilterPreset[] = [
+  {
+    id: "original",
+    label: "Original",
+    values: { brightness: 100, contrast: 100, saturate: 100, grayscale: 0, sepia: 0 },
+  },
+  {
+    id: "dtf-vivid",
+    label: "DTF Vibrante",
+    values: { brightness: 104, contrast: 118, saturate: 135, grayscale: 0, sepia: 0 },
+  },
+  {
+    id: "manga-bw",
+    label: "Manga B&N",
+    values: { brightness: 105, contrast: 138, saturate: 0, grayscale: 100, sepia: 0 },
+  },
+  {
+    id: "vintage",
+    label: "Vintage Retro",
+    values: { brightness: 102, contrast: 108, saturate: 82, grayscale: 0, sepia: 45 },
+  },
+  {
+    id: "high-contrast",
+    label: "Alto Contraste",
+    values: { brightness: 98, contrast: 145, saturate: 118, grayscale: 0, sepia: 0 },
+  },
+];
