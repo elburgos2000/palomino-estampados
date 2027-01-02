@@ -53,9 +53,17 @@ import {
   type DesignLayer,
   type ImageLayer,
   type ImageMaskShape,
+  type MasterLook,
   type ShapeLayer,
   type TextLayer,
 } from "@/contracts/design";
+import {
+  applyMatchStyleToLayers,
+  buildImageCssFilter,
+  DEFAULT_MASTER_LOOK,
+  getContextualMatchStyles,
+  type MatchStylePreset,
+} from "@/lib/match-styles";
 import {
   AI_STYLE_PRESETS,
   QUICK_EDIT_PROMPTS,
@@ -170,6 +178,9 @@ function createInitialLayers(
     saturate: 100,
     grayscale: 0,
     sepia: 0,
+    hueRotate: 0,
+    glowColor: "#000000",
+    glowBlur: 0,
     maskShape: "none",
     visible: true,
     locked: false,
@@ -223,11 +234,13 @@ export function Studio2DEditor() {
     null
   );
 
-  // Canva Left Rail & Drawer
+  // Canva Left Rail, Drawer & Live Match Styles Panel
   const [activeRail, setActiveRail] = useState<RailTool>(
     initialTabParam === "ia" ? "ia" : "elementos"
   );
   const [drawerOpen, setDrawerOpen] = useState<boolean>(true);
+  const [matchPanelOpen, setMatchPanelOpen] = useState<boolean>(true);
+  const [masterLook, setMasterLook] = useState<MasterLook>(DEFAULT_MASTER_LOOK);
   const [templateFilter, setTemplateFilter] = useState<CategorySlug | "all">(
     "all"
   );
@@ -460,6 +473,7 @@ export function Studio2DEditor() {
           targetDpi: 300,
         },
         layers,
+        masterLook,
         aiMeta,
         updatedAt: new Date().toISOString(),
       });
@@ -495,6 +509,7 @@ export function Studio2DEditor() {
           targetDpi: 300,
         },
         layers,
+        masterLook,
         aiMeta,
         updatedAt: new Date().toISOString(),
       });
@@ -589,6 +604,9 @@ export function Studio2DEditor() {
       saturate: 100,
       grayscale: 0,
       sepia: 0,
+      hueRotate: 0,
+      glowColor: "#000000",
+      glowBlur: 0,
       maskShape: "none",
       visible: true,
       locked: false,
@@ -767,6 +785,7 @@ export function Studio2DEditor() {
           targetDpi: 300,
         },
         layers,
+        masterLook,
         aiMeta,
         updatedAt: new Date().toISOString(),
       });
@@ -795,11 +814,15 @@ export function Studio2DEditor() {
         saturate: 100,
         grayscale: 0,
         sepia: 0,
+        hueRotate: 0,
+        glowColor: "#000000",
+        glowBlur: 0,
         maskShape: "none",
         visible: true,
         locked: false,
       };
       commitLayers(() => [mergedLayer]);
+      setMasterLook(DEFAULT_MASTER_LOOK);
       setSelectedLayerId(mergedLayer.id);
       showToast(
         "Capas fusionadas en 1 sola imagen. Ahora puedes aplicar un filtro unificado o + Sticker (Ctrl+Z para separar)."
@@ -1010,6 +1033,20 @@ export function Studio2DEditor() {
     }
     interactionRef.current = null;
     setSnapGuides({ x: false, y: false });
+  };
+
+  const contextualMatchStyles = useMemo(
+    () => getContextualMatchStyles(layers, designTitle),
+    [layers, designTitle]
+  );
+
+  const handleApplyMatchStyle = (preset: MatchStylePreset) => {
+    const result = applyMatchStyleToLayers(layers, preset);
+    commitLayers(() => result.layers);
+    setMasterLook(result.masterLook);
+    showToast(
+      `Estilo Match "${preset.name}" aplicado. Puedes seguir moviendo capas y afinando el estilo.`
+    );
   };
 
   const filteredTemplates = useMemo(() => {
@@ -1246,6 +1283,7 @@ export function Studio2DEditor() {
         <ApplyToProductView
           designTitle={designTitle}
           layers={layers}
+          masterLook={masterLook}
           templateId={activeTemplateId}
           aiMeta={aiMeta}
           initialBlankId={initialBlank.id}
@@ -1870,8 +1908,11 @@ export function Studio2DEditor() {
                   >
                     <option value="normal">Mezcla: Normal</option>
                     <option value="multiply">Mezcla: Fundir (Multiply)</option>
-                    <option value="darken">Mezcla: Oscurecer</option>
+                    <option value="overlay">Mezcla: Superponer (Overlay)</option>
+                    <option value="soft-light">Mezcla: Luz suave</option>
                     <option value="screen">Mezcla: Iluminar (Screen)</option>
+                    <option value="darken">Mezcla: Oscurecer</option>
+                    <option value="color">Mezcla: Igualar tono (Color)</option>
                   </select>
 
                   <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 px-2 py-1">
@@ -1889,7 +1930,62 @@ export function Studio2DEditor() {
                           opacity: Number(e.target.value),
                         })
                       }
-                      className="w-16 accent-violet-600"
+                      className="w-14 accent-violet-600"
+                    />
+                  </div>
+
+                  {/* Photoshop Layer Style: Outer Glow / Drop Shadow */}
+                  <div className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2 py-1">
+                    <span className="text-[10px] font-semibold text-zinc-500">
+                      Aura
+                    </span>
+                    <input
+                      type="color"
+                      value={selectedLayer.glowColor ?? "#DC2626"}
+                      onChange={(e) =>
+                        updateLayer(selectedLayer.id, {
+                          glowColor: e.target.value,
+                          glowBlur:
+                            (selectedLayer.glowBlur ?? 0) === 0
+                              ? 16
+                              : selectedLayer.glowBlur,
+                        })
+                      }
+                      title="Color del resplandor / sombra"
+                      className="h-5 w-5 cursor-pointer rounded border border-zinc-300"
+                    />
+                    <input
+                      type="range"
+                      min={0}
+                      max={32}
+                      value={selectedLayer.glowBlur ?? 0}
+                      onChange={(e) =>
+                        updateLayer(selectedLayer.id, {
+                          glowBlur: Number(e.target.value),
+                        })
+                      }
+                      title="Intensidad del resplandor exterior"
+                      className="w-14 accent-violet-600"
+                    />
+                  </div>
+
+                  {/* Photoshop Hue-Rotate for quick color match */}
+                  <div className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2 py-1">
+                    <span className="text-[10px] font-semibold text-zinc-500">
+                      Tono
+                    </span>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      value={selectedLayer.hueRotate ?? 0}
+                      onChange={(e) =>
+                        updateLayer(selectedLayer.id, {
+                          hueRotate: Number(e.target.value),
+                        })
+                      }
+                      title="Ajustar matiz / temperatura para hacer match"
+                      className="w-14 accent-violet-600"
                     />
                   </div>
 
@@ -2278,7 +2374,7 @@ export function Studio2DEditor() {
                             transform: `scaleX(${layer.flipX ? -1 : 1}) scaleY(${
                               layer.flipY ? -1 : 1
                             })`,
-                            filter: `brightness(${layer.brightness}%) contrast(${layer.contrast}%) saturate(${layer.saturate}%) grayscale(${layer.grayscale ?? 0}%) sepia(${layer.sepia ?? 0}%)`,
+                            filter: buildImageCssFilter(layer),
                             clipPath: getCssClipPathForMask(layer.maskShape),
                           }}
                         />
@@ -2322,6 +2418,50 @@ export function Studio2DEditor() {
                     </div>
                   );
                 })}
+
+                {/* Master Look Live Non-Destructive Harmony Tint & Grain Overlay */}
+                {masterLook.tintOpacity > 0 && (
+                  <div
+                    className="pointer-events-none absolute inset-0 z-25"
+                    style={{
+                      backgroundColor: masterLook.tintColor,
+                      opacity: masterLook.tintOpacity,
+                      mixBlendMode: masterLook.tintBlend,
+                    }}
+                  />
+                )}
+                {masterLook.grainOpacity > 0 && (
+                  <div
+                    className="pointer-events-none absolute inset-0 z-25"
+                    style={{
+                      opacity: masterLook.grainOpacity,
+                      backgroundImage:
+                        "radial-gradient(rgba(0,0,0,0.45) 1px, transparent 0)",
+                      backgroundSize: "4px 4px",
+                    }}
+                  />
+                )}
+              </div>
+
+              {/* Mobile Quick Horizontal Strip: Estilos Match en Vivo */}
+              <div className="mt-3 flex w-full max-w-[460px] items-center gap-2 overflow-x-auto pb-1 xl:hidden">
+                <span className="shrink-0 rounded-full bg-violet-600 px-2.5 py-1 text-[10px] font-bold text-white">
+                  ✨ Match:
+                </span>
+                {contextualMatchStyles.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handleApplyMatchStyle(preset)}
+                    className={`shrink-0 rounded-full border px-3 py-1 text-[10px] font-bold transition ${
+                      masterLook.id === preset.id
+                        ? "border-violet-600 bg-violet-600 text-white"
+                        : "border-zinc-300 bg-white text-zinc-800"
+                    }`}
+                  >
+                    {preset.name}
+                  </button>
+                ))}
               </div>
 
               {/* Toast Feedback Pill */}
@@ -2353,11 +2493,23 @@ export function Studio2DEditor() {
                   </button>
                 ))}
                 <span className="ml-2 font-mono text-[11px] text-zinc-400">
-                  {layers.length} capas · 300 DPI
+                  {layers.length} capas · Match: {masterLook.name}
                 </span>
               </div>
 
               <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setMatchPanelOpen((v) => !v)}
+                  className={`hidden items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold xl:inline-flex ${
+                    matchPanelOpen
+                      ? "border-violet-300 bg-violet-50 text-violet-800"
+                      : "border-zinc-200 bg-white text-zinc-600"
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  Estilos Match
+                </button>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -2421,6 +2573,162 @@ export function Studio2DEditor() {
               })}
             </nav>
           </div>
+
+          {/* 4. RIGHT-SIDE LIVE "ESTILOS MATCH" RECOMMENDATION PANEL (Desktop xl+) */}
+          {matchPanelOpen && (
+            <aside className="hidden w-[256px] shrink-0 flex-col border-l border-zinc-200 bg-white xl:flex">
+              <div className="border-b border-zinc-200 px-4 py-3">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold text-zinc-950">
+                    <Sparkles className="h-3.5 w-3.5 text-violet-600" />
+                    Estilos Match en Vivo
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMatchPanelOpen(false)}
+                    aria-label="Ocultar panel de estilos"
+                    className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <p className="mt-0.5 text-[10px] leading-snug text-zinc-500">
+                  Sugerencias basadas en tu edición actual. Elige un estilo y
+                  sigue modificando tus capas.
+                </p>
+              </div>
+
+              <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+                {contextualMatchStyles.map((preset) => {
+                  const isActive = masterLook.id === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => handleApplyMatchStyle(preset)}
+                      className={`group w-full overflow-hidden rounded-2xl border p-2 text-left transition ${
+                        isActive
+                          ? "border-violet-600 bg-violet-50/70 ring-2 ring-violet-500/20"
+                          : "border-zinc-200 bg-zinc-50/70 hover:border-zinc-950 hover:bg-white"
+                      }`}
+                    >
+                      {/* Live Mini-Preview of the User's ACTUAL Layers with this Match Style! */}
+                      <div
+                        className="relative mb-2 aspect-[16/10] w-full overflow-hidden rounded-xl border border-zinc-200/80 bg-white"
+                        style={{ filter: preset.previewCssFilter }}
+                      >
+                        {layers
+                          .filter((l) => l.visible)
+                          .map((l) =>
+                            l.type === "image" ? (
+                              <img
+                                key={l.id}
+                                src={l.src}
+                                alt=""
+                                className="pointer-events-none absolute object-contain"
+                                style={{
+                                  left: `${l.x}%`,
+                                  top: `${l.y}%`,
+                                  width: `${76 * l.scale}%`,
+                                  height: `${76 * l.scale}%`,
+                                  transform: `translate(-50%, -50%) rotate(${l.rotation}deg)`,
+                                }}
+                              />
+                            ) : l.type === "shape" ? (
+                              <img
+                                key={l.id}
+                                src={buildShapeDataUrl(l)}
+                                alt=""
+                                className="pointer-events-none absolute object-contain"
+                                style={{
+                                  left: `${l.x}%`,
+                                  top: `${l.y}%`,
+                                  width: `${52 * l.scale}%`,
+                                  height: `${52 * l.scale}%`,
+                                  transform: `translate(-50%, -50%) rotate(${l.rotation}deg)`,
+                                }}
+                              />
+                            ) : null
+                          )}
+                        {preset.masterLook.tintOpacity > 0 && (
+                          <div
+                            className="pointer-events-none absolute inset-0"
+                            style={{
+                              backgroundColor: preset.masterLook.tintColor,
+                              opacity: preset.masterLook.tintOpacity,
+                              mixBlendMode: preset.masterLook.tintBlend,
+                            }}
+                          />
+                        )}
+                        <span className="absolute right-1.5 top-1.5 rounded-full bg-zinc-950/80 px-2 py-0.5 text-[9px] font-bold text-white">
+                          {preset.badge}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate text-xs font-bold text-zinc-950">
+                          {preset.name}
+                        </span>
+                        <div className="flex shrink-0 gap-0.5">
+                          {preset.swatches.map((hex) => (
+                            <span
+                              key={hex}
+                              className="h-2.5 w-2.5 rounded-full border border-zinc-300"
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                      <p className="mt-0.5 text-[10px] leading-tight text-zinc-500">
+                        {preset.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Fine-Tune Controls for Active Master Look */}
+              <div className="border-t border-zinc-200 bg-zinc-50 p-3 space-y-2 text-[10px]">
+                <p className="font-bold uppercase tracking-wider text-zinc-700">
+                  Afinar estilo aplicado
+                </p>
+                <label className="flex items-center justify-between gap-2 font-semibold text-zinc-600">
+                  <span>Tinte armonía</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.45}
+                    step={0.02}
+                    value={masterLook.tintOpacity}
+                    onChange={(e) =>
+                      setMasterLook((prev) => ({
+                        ...prev,
+                        tintOpacity: Number(e.target.value),
+                      }))
+                    }
+                    className="w-24 accent-violet-600"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 font-semibold text-zinc-600">
+                  <span>Grano vintage</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.38}
+                    step={0.02}
+                    value={masterLook.grainOpacity}
+                    onChange={(e) =>
+                      setMasterLook((prev) => ({
+                        ...prev,
+                        grainOpacity: Number(e.target.value),
+                      }))
+                    }
+                    className="w-24 accent-violet-600"
+                  />
+                </label>
+              </div>
+            </aside>
+          )}
         </div>
       )}
 

@@ -27,6 +27,7 @@ import {
   type DesignJsonV1,
   type DesignLayer,
   type ImageLayer,
+  type MasterLook,
 } from "@/contracts/design";
 import {
   renderMockupPreviewDataUrl,
@@ -38,6 +39,7 @@ import { SizeGuideModal } from "@/components/SizeGuideModal";
 interface ApplyToProductViewProps {
   designTitle: string;
   layers: DesignLayer[];
+  masterLook?: MasterLook;
   templateId: string | null;
   aiMeta: DesignJsonV1["aiMeta"];
   initialBlankId: string;
@@ -58,6 +60,7 @@ function downloadDataUrl(dataUrl: string, filename: string) {
 export function ApplyToProductView({
   designTitle,
   layers,
+  masterLook,
   templateId,
   aiMeta,
   initialBlankId,
@@ -152,6 +155,7 @@ export function ApplyToProductView({
       sizeCode: sizeOption.code,
       printSpec,
       layers,
+      masterLook,
       aiMeta,
       updatedAt: new Date().toISOString(),
     });
@@ -163,6 +167,7 @@ export function ApplyToProductView({
     sizeOption.code,
     printSpec,
     layers,
+    masterLook,
     aiMeta,
   ]);
 

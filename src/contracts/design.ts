@@ -5,6 +5,9 @@ export const BlendModeSchema = z.enum([
   "multiply",
   "darken",
   "screen",
+  "overlay",
+  "soft-light",
+  "color",
 ]);
 
 export type BlendMode = z.infer<typeof BlendModeSchema>;
@@ -57,6 +60,9 @@ export const ImageLayerSchema = z.object({
   saturate: z.number().min(0).max(200).default(100),
   grayscale: z.number().min(0).max(100).default(0),
   sepia: z.number().min(0).max(100).default(0),
+  hueRotate: z.number().min(-180).max(180).default(0),
+  glowColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#000000"),
+  glowBlur: z.number().min(0).max(40).default(0),
   maskShape: ImageMaskShapeSchema.default("none"),
   visible: z.boolean(),
   locked: z.boolean().default(false),
@@ -123,6 +129,19 @@ export const PrintSpecSchema = z.object({
 
 export type PrintSpec = z.infer<typeof PrintSpecSchema>;
 
+export const MasterLookSchema = z.object({
+  id: z.string().default("natural"),
+  name: z.string().default("Original"),
+  tintColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#000000"),
+  tintOpacity: z.number().min(0).max(0.6).default(0),
+  tintBlend: BlendModeSchema.default("overlay"),
+  grainOpacity: z.number().min(0).max(0.45).default(0),
+  masterContrast: z.number().min(80).max(150).default(100),
+  masterSaturate: z.number().min(0).max(180).default(100),
+});
+
+export type MasterLook = z.infer<typeof MasterLookSchema>;
+
 export const DesignJsonV1Schema = z.object({
   version: z.literal("1.0"),
   designId: z.string().min(1),
@@ -132,6 +151,7 @@ export const DesignJsonV1Schema = z.object({
   sizeCode: z.string().min(1),
   printSpec: PrintSpecSchema,
   layers: z.array(DesignLayerSchema),
+  masterLook: MasterLookSchema.optional(),
   aiMeta: z
     .object({
       prompt: z.string(),

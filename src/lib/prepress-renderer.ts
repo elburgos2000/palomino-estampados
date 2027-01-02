@@ -10,6 +10,7 @@ import {
   applyCanvasMaskClip,
   buildShapeDataUrl,
 } from "@/lib/canva-elements";
+import { blendModeToCanvasOp } from "@/lib/match-styles";
 
 const FONT_MAP: Record<TextLayer["fontFamily"], string> = {
   display: '"Space Grotesk", "Inter", system-ui, sans-serif',
@@ -135,13 +136,21 @@ async function drawImageLayer(
   ctx.save();
   ctx.globalAlpha = layer.opacity;
   ctx.globalCompositeOperation =
-    overrideBlend ?? (layer.blendMode as GlobalCompositeOperation);
+    overrideBlend ?? blendModeToCanvasOp(layer.blendMode);
   if ("filter" in ctx) {
+    const glowPart =
+      (layer.glowBlur ?? 0) > 0
+        ? ` drop-shadow(0px 0px ${Math.round(
+            (layer.glowBlur ?? 0) * (boxW / 380)
+          )}px ${layer.glowColor ?? "#000000"})`
+        : "";
     ctx.filter = `brightness(${layer.brightness ?? 100}%) contrast(${
       layer.contrast ?? 100
     }%) saturate(${layer.saturate ?? 100}%) grayscale(${
       layer.grayscale ?? 0
-    }%) sepia(${layer.sepia ?? 0}%)`;
+    }%) sepia(${layer.sepia ?? 0}%) hue-rotate(${
+      layer.hueRotate ?? 0
+    }deg)${glowPart}`;
   }
   ctx.translate(cx, cy);
   ctx.rotate((layer.rotation * Math.PI) / 180);
@@ -220,16 +229,54 @@ export async function renderPrepressAssetDataUrl(
   for (let idx = 0; idx < design.layers.length; idx++) {
     const layer = design.layers[idx];
     if (layer.type === "image") {
-      // Preserve intentional layer-to-layer blend modes (multiply/screen/darken) on upper layers
+      // Preserve intentional layer-to-layer blend modes (multiply/overlay/soft-light/screen/darken/color) on upper layers
       const op: GlobalCompositeOperation =
         idx === 0 || layer.blendMode === "normal"
           ? "source-over"
-          : (layer.blendMode as GlobalCompositeOperation);
+          : blendModeToCanvasOp(layer.blendMode);
       await drawImageLayer(ctx, layer, innerX, innerY, innerW, innerH, op);
     } else if (layer.type === "shape") {
       await drawShapeLayer(ctx, layer, innerX, innerY, innerW, innerH, "source-over");
     } else {
       drawTextLayer(ctx, layer, innerX, innerY, innerW, innerH, scaleFactor);
+    }
+  }
+
+  // Apply non-destructive Master Look (unified color harmony tint & vintage film grain) inside alpha silhouette
+  if (design.masterLook) {
+    const ml = design.masterLook;
+    if (ml.tintOpacity > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = "source-atop";
+      ctx.globalAlpha = ml.tintOpacity;
+      ctx.fillStyle = ml.tintColor;
+      ctx.fillRect(innerX, innerY, innerW, innerH);
+      ctx.restore();
+    }
+    if (ml.grainOpacity > 0) {
+      const grainCanvas = document.createElement("canvas");
+      grainCanvas.width = 128;
+      grainCanvas.height = 128;
+      const gctx = grainCanvas.getContext("2d");
+      if (gctx) {
+        const imgData = gctx.createImageData(128, 128);
+        for (let i = 0; i < imgData.data.length; i += 4) {
+          const v = Math.random() > 0.5 ? 255 : 0;
+          imgData.data[i] = v;
+          imgData.data[i + 1] = v;
+          imgData.data[i + 2] = v;
+          imgData.data[i + 3] = Math.round(ml.grainOpacity * 110);
+        }
+        gctx.putImageData(imgData, 0, 0);
+        const pattern = ctx.createPattern(grainCanvas, "repeat");
+        if (pattern) {
+          ctx.save();
+          ctx.globalCompositeOperation = "source-atop";
+          ctx.fillStyle = pattern;
+          ctx.fillRect(innerX, innerY, innerW, innerH);
+          ctx.restore();
+        }
+      }
     }
   }
 

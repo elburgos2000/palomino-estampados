@@ -4,6 +4,12 @@ import {
   detectAiEngineStatus,
   evaluatePromptModeration,
 } from "@/lib/ai-studio";
+import {
+  applyMatchStyleToLayers,
+  getContextualMatchStyles,
+  MATCH_STYLE_PRESETS,
+} from "@/lib/match-styles";
+import type { DesignLayer } from "@/contracts/design";
 
 describe("Estudio IA Real — Prompting Print-Ready, Edición Multi-Imagen y Motores", () => {
   it("bloquea prompts vacíos o con términos bloqueados por moderación", () => {
@@ -54,5 +60,73 @@ describe("Estudio IA Real — Prompting Print-Ready, Edición Multi-Imagen y Mot
     const unconfigured = detectAiEngineStatus({});
     expect(unconfigured.configured).toBe(false);
     expect(unconfigured.provider).toBe("unconfigured");
+  });
+
+  it("rankea Estilos Match según el contenido actual y los aplica de forma no destructiva", () => {
+    const sampleLayers: DesignLayer[] = [
+      {
+        id: "img-base",
+        type: "image",
+        name: "Supra MK4 Sakura JDM",
+        src: "/samples/sample-supra-jdm.jpg",
+        naturalWidth: 1080,
+        naturalHeight: 1920,
+        x: 50,
+        y: 50,
+        scale: 0.9,
+        rotation: 0,
+        opacity: 1,
+        blendMode: "normal",
+        flipX: false,
+        flipY: false,
+        brightness: 100,
+        contrast: 100,
+        saturate: 100,
+        grayscale: 0,
+        sepia: 0,
+        hueRotate: 0,
+        glowColor: "#000000",
+        glowBlur: 0,
+        maskShape: "none",
+        visible: true,
+        locked: false,
+      },
+      {
+        id: "img-top",
+        type: "image",
+        name: "Blood Moon Dark Anime",
+        src: "/samples/sample-anime-dark.jpg",
+        naturalWidth: 1080,
+        naturalHeight: 1920,
+        x: 50,
+        y: 50,
+        scale: 0.85,
+        rotation: 0,
+        opacity: 1,
+        blendMode: "normal",
+        flipX: false,
+        flipY: false,
+        brightness: 100,
+        contrast: 100,
+        saturate: 100,
+        grayscale: 0,
+        sepia: 0,
+        hueRotate: 0,
+        glowColor: "#000000",
+        glowBlur: 0,
+        maskShape: "none",
+        visible: true,
+        locked: false,
+      },
+    ];
+
+    const ranked = getContextualMatchStyles(sampleLayers, "Supra Anime Dark");
+    expect(ranked[0].id).toBe("streetwear-crimson");
+
+    const crimson = MATCH_STYLE_PRESETS.find((p) => p.id === "streetwear-crimson")!;
+    const applied = applyMatchStyleToLayers(sampleLayers, crimson);
+    expect(applied.layers).toHaveLength(2);
+    expect(applied.layers[1].type === "image" && applied.layers[1].glowBlur).toBeGreaterThan(0);
+    expect(applied.masterLook.tintOpacity).toBeGreaterThan(0);
   });
 });

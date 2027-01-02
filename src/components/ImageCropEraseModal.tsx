@@ -2,12 +2,15 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Brush,
   Check,
   Crop,
   Eraser,
   RotateCcw,
+  Scissors,
   Sparkles,
   Undo2,
+  Wand2,
   X,
 } from "lucide-react";
 
@@ -19,7 +22,7 @@ interface ImageCropEraseModalProps {
   onApply: (result: { dataUrl: string; width: number; height: number }) => void;
 }
 
-type ToolMode = "erase" | "crop";
+type ToolMode = "erase" | "restore" | "wand" | "crop";
 
 export function ImageCropEraseModal({
   open,
@@ -29,9 +32,12 @@ export function ImageCropEraseModal({
   onApply,
 }: ImageCropEraseModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const originalCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
   const [tool, setTool] = useState<ToolMode>("erase");
   const [brushSize, setBrushSize] = useState<number>(48);
   const [softness, setSoftness] = useState<number>(65);
+  const [wandTolerance, setWandTolerance] = useState<number>(36);
   const [strokesHistory, setStrokesHistory] = useState<ImageData[]>([]);
   const [imgDims, setImgDims] = useState<{ w: number; h: number }>({
     w: 800,
@@ -47,7 +53,6 @@ export function ImageCropEraseModal({
   const isDrawingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Load source image onto editing canvas whenever modal opens
   useEffect(() => {
     if (!open || !src) return;
     setCropTop(0);
@@ -76,6 +81,13 @@ export function ImageCropEraseModal({
       if (!ctx) return;
       ctx.clearRect(0, 0, w, h);
       ctx.drawImage(img, 0, 0, w, h);
+
+      // Keep clean offscreen backup for Photoshop-style Restore Brush
+      const backup = document.createElement("canvas");
+      backup.width = w;
+      backup.height = h;
+      backup.getContext("2d")?.drawImage(img, 0, 0, w, h);
+      originalCanvasRef.current = backup;
     };
     img.src = src;
   }, [open, src]);
@@ -103,21 +115,17 @@ export function ImageCropEraseModal({
 
   const handleResetAll = () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      setStrokesHistory([]);
-      setCropTop(0);
-      setCropBottom(0);
-      setCropLeft(0);
-      setCropRight(0);
-    };
-    img.src = src;
+    const orig = originalCanvasRef.current;
+    if (!canvas || !orig) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(orig, 0, 0);
+    setStrokesHistory([]);
+    setCropTop(0);
+    setCropBottom(0);
+    setCropLeft(0);
+    setCropRight(0);
   };
 
   const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -130,43 +138,96 @@ export function ImageCropEraseModal({
     };
   };
 
-  const eraseDab = (ctx: CanvasRenderingContext2D, x: number, y: number) => {
+  const paintDab = (ctx: CanvasRenderingContext2D, x: number, y: number) => {
     const radius = (brushSize / 2) * (imgDims.w / 600);
-    ctx.save();
-    ctx.globalCompositeOperation = "destination-out";
 
-    if (softness > 5) {
-      const innerR = radius * Math.max(0, 1 - softness / 100);
-      const grad = ctx.createRadialGradient(x, y, innerR, x, y, radius);
-      grad.addColorStop(0, "rgba(0,0,0,1)");
-      grad.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.fillStyle = grad;
-    } else {
-      ctx.fillStyle = "rgba(0,0,0,1)";
+    if (tool === "erase") {
+      ctx.save();
+      ctx.globalCompositeOperation = "destination-out";
+      if (softness > 5) {
+        const innerR = radius * Math.max(0, 1 - softness / 100);
+        const grad = ctx.createRadialGradient(x, y, innerR, x, y, radius);
+        grad.addColorStop(0, "rgba(0,0,0,1)");
+        grad.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = "rgba(0,0,0,1)";
+      }
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
     }
 
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    if (tool === "restore" && originalCanvasRef.current) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.drawImage(originalCanvasRef.current, 0, 0);
+      ctx.restore();
+    }
+  };
+
+  /**
+   * Photoshop-style Magic Wand: click ANY color in the image to erase matching pixels
+   * within tolerance (with smooth anti-aliased falloff).
+   */
+  const runMagicWandAt = (px: number, py: number) => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+
+    const ix = Math.max(0, Math.min(canvas.width - 1, Math.round(px)));
+    const iy = Math.max(0, Math.min(canvas.height - 1, Math.round(py)));
+
+    pushSnapshot();
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const d = imgData.data;
+    const sampleOffset = (iy * canvas.width + ix) * 4;
+    if (d[sampleOffset + 3] === 0) return;
+
+    const tr = d[sampleOffset];
+    const tg = d[sampleOffset + 1];
+    const tb = d[sampleOffset + 2];
+    const tol = wandTolerance * 1.65;
+    const feather = tol * 0.35;
+
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] === 0) continue;
+      const dist = Math.hypot(d[i] - tr, d[i + 1] - tg, d[i + 2] - tb);
+      if (dist <= tol) {
+        d[i + 3] = 0;
+      } else if (dist <= tol + feather) {
+        const factor = (dist - tol) / Math.max(1, feather);
+        d[i + 3] = Math.round(d[i + 3] * factor);
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (tool !== "erase") return;
+    const pt = getCanvasPoint(e);
+    if (tool === "wand") {
+      runMagicWandAt(pt.x, pt.y);
+      return;
+    }
+    if (tool !== "erase" && tool !== "restore") return;
+
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
 
     pushSnapshot();
     isDrawingRef.current = true;
-    const pt = getCanvasPoint(e);
     lastPointRef.current = pt;
-    eraseDab(ctx, pt.x, pt.y);
+    paintDab(ctx, pt.x, pt.y);
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (tool !== "erase" || !isDrawingRef.current) return;
+    if ((tool !== "erase" && tool !== "restore") || !isDrawingRef.current) return;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
@@ -180,7 +241,7 @@ export function ImageCropEraseModal({
     for (let i = 1; i <= steps; i++) {
       const ix = prev.x + ((pt.x - prev.x) * i) / steps;
       const iy = prev.y + ((pt.y - prev.y) * i) / steps;
-      eraseDab(ctx, ix, iy);
+      paintDab(ctx, ix, iy);
     }
 
     lastPointRef.current = pt;
@@ -192,8 +253,7 @@ export function ImageCropEraseModal({
   };
 
   /**
-   * 1-Click Streetwear Soft Bottom Fade: melts the bottom 30% smoothly into transparent
-   * so foreground characters blend seamlessly over cars/posters behind them!
+   * 1-Click Streetwear Soft Bottom Fade
    */
   const handleApplyBottomFade = () => {
     const canvas = canvasRef.current;
@@ -213,7 +273,7 @@ export function ImageCropEraseModal({
   };
 
   /**
-   * 1-Click Radial Vignette Soft Edges: softens all 4 edges so the image blends smoothly.
+   * 1-Click Radial Vignette Soft Edges
    */
   const handleApplySoftEdges = () => {
     const canvas = canvasRef.current;
@@ -232,6 +292,44 @@ export function ImageCropEraseModal({
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.restore();
+  };
+
+  /**
+   * Photoshop-style Defringe / Halo Cleaner: erodes 1px of semi-transparent edge pixels
+   * to remove faint white/gray halos left around hair or borders after AI cutout.
+   */
+  const handleDefringeHalo = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+
+    pushSnapshot();
+    const w = canvas.width;
+    const h = canvas.height;
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const srcAlpha = new Uint8ClampedArray(w * h);
+    for (let i = 0; i < w * h; i++) {
+      srcAlpha[i] = imgData.data[i * 4 + 3];
+    }
+
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = y * w + x;
+        const a = srcAlpha[idx];
+        if (a === 0) continue;
+        // Minimum neighbor alpha (1-pixel morphological erosion of fringe)
+        const minNeighbor = Math.min(
+          srcAlpha[idx - 1],
+          srcAlpha[idx + 1],
+          srcAlpha[idx - w],
+          srcAlpha[idx + w]
+        );
+        if (minNeighbor < 180) {
+          imgData.data[idx * 4 + 3] = Math.round(minNeighbor * 0.55);
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
   };
 
   const handleSave = () => {
@@ -269,18 +367,18 @@ export function ImageCropEraseModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/75 p-3 backdrop-blur-sm sm:p-5"
       role="dialog"
       aria-modal="true"
-      aria-label="Recortar y borrar partes de imagen"
+      aria-label="Retoque nivel Photoshop: Borrador, Restaurar, Varita Mágica y Recorte"
     >
-      <div className="flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-2xl">
+      <div className="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-5 py-3.5">
           <div>
             <h2 className="font-display text-base font-bold text-zinc-950">
-              Recortar y Borrar · {layerName}
+              Retoque Pro (Nivel Photoshop) · {layerName}
             </h2>
             <p className="text-[11px] text-zinc-500">
-              Borra elementos sobrantes (ej. latas o bordes), difumina para hacer{" "}
-              <em>match</em> con el fondo o recorta solo el personaje que quieres.
+              Borra con pincel suave, recupera zonas con Restaurar, quita
+              cualquier color con Varita Mágica o limpia rebordes (Defringe).
             </p>
           </div>
           <button
@@ -295,35 +393,34 @@ export function ImageCropEraseModal({
 
         {/* Mode & Controls Strip */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-5 py-3 text-xs">
-          <div className="inline-flex rounded-xl border border-zinc-200 bg-white p-1">
-            <button
-              type="button"
-              onClick={() => setTool("erase")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold ${
-                tool === "erase"
-                  ? "bg-violet-600 text-white"
-                  : "text-zinc-600 hover:text-zinc-950"
-              }`}
-            >
-              <Eraser className="h-3.5 w-3.5" />
-              Borrador suave
-            </button>
-            <button
-              type="button"
-              onClick={() => setTool("crop")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold ${
-                tool === "crop"
-                  ? "bg-violet-600 text-white"
-                  : "text-zinc-600 hover:text-zinc-950"
-              }`}
-            >
-              <Crop className="h-3.5 w-3.5" />
-              Recortar área
-            </button>
+          <div className="inline-flex flex-wrap rounded-xl border border-zinc-200 bg-white p-1">
+            {[
+              { id: "erase" as const, label: "Borrador", icon: Eraser },
+              { id: "restore" as const, label: "Restaurar", icon: Brush },
+              { id: "wand" as const, label: "Varita color", icon: Wand2 },
+              { id: "crop" as const, label: "Recortar", icon: Crop },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTool(item.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                    tool === item.id
+                      ? "bg-violet-600 text-white"
+                      : "text-zinc-600 hover:text-zinc-950"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {item.label}
+                </button>
+              );
+            })}
           </div>
 
-          {tool === "erase" ? (
-            <div className="flex flex-wrap items-center gap-3">
+          {(tool === "erase" || tool === "restore") && (
+            <div className="flex flex-wrap items-center gap-2.5">
               <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-700">
                 Pincel ({brushSize}px)
                 <input
@@ -332,20 +429,22 @@ export function ImageCropEraseModal({
                   max={140}
                   value={brushSize}
                   onChange={(e) => setBrushSize(Number(e.target.value))}
-                  className="w-24 accent-violet-600"
-                />
-              </label>
-              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-700">
-                Difuminado ({softness}%)
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={softness}
-                  onChange={(e) => setSoftness(Number(e.target.value))}
                   className="w-20 accent-violet-600"
                 />
               </label>
+              {tool === "erase" && (
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-700">
+                  Suave ({softness}%)
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={softness}
+                    onChange={(e) => setSoftness(Number(e.target.value))}
+                    className="w-16 accent-violet-600"
+                  />
+                </label>
+              )}
               <button
                 type="button"
                 onClick={handleApplyBottomFade}
@@ -361,8 +460,43 @@ export function ImageCropEraseModal({
               >
                 Bordes suaves
               </button>
+              <button
+                type="button"
+                onClick={handleDefringeHalo}
+                title="Recorta 1px del contorno para limpiar halos blancos"
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] font-bold text-sky-900 hover:bg-sky-100"
+              >
+                <Scissors className="h-3 w-3" />
+                Limpiar halo
+              </button>
             </div>
-          ) : (
+          )}
+
+          {tool === "wand" && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-700">
+                Tolerancia de color ({wandTolerance})
+                <input
+                  type="range"
+                  min={8}
+                  max={85}
+                  value={wandTolerance}
+                  onChange={(e) => setWandTolerance(Number(e.target.value))}
+                  className="w-28 accent-violet-600"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={handleDefringeHalo}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] font-bold text-sky-900 hover:bg-sky-100"
+              >
+                <Scissors className="h-3 w-3" />
+                Limpiar halo
+              </button>
+            </div>
+          )}
+
+          {tool === "crop" && (
             <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-zinc-700">
               <label className="flex items-center gap-1">
                 Izq {cropLeft}%
@@ -435,7 +569,7 @@ export function ImageCropEraseModal({
               className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-zinc-700 hover:bg-zinc-100"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Restaurar
+              Restaurar todo
             </button>
           </div>
         </div>
@@ -450,10 +584,9 @@ export function ImageCropEraseModal({
               onPointerUp={handlePointerUp}
               onPointerLeave={handlePointerUp}
               className={`block max-h-[56vh] max-w-full touch-none ${
-                tool === "erase" ? "cursor-crosshair" : "cursor-default"
+                tool === "crop" ? "cursor-default" : "cursor-crosshair"
               }`}
             />
-            {/* Crop Overlay Visual Mask */}
             {tool === "crop" && (
               <div className="pointer-events-none absolute inset-0">
                 <div
@@ -495,11 +628,15 @@ export function ImageCropEraseModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="flex items-center justify-between border-t border-zinc-200 bg-white px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-white px-5 py-3.5">
           <p className="text-[11px] text-zinc-500">
             {tool === "erase"
-              ? "Pasa el mouse o el dedo sobre lo que quieras borrar. Usa Difuminar abajo para fundir el personaje con la imagen detrás."
-              : "Ajusta los 4 bordes para dejar solo el personaje o elemento que necesitas."}
+              ? "Pasa el pincel para borrar. Si te pasas, cambia a Restaurar para recuperar los píxeles exactos."
+              : tool === "restore"
+                ? "Pinta sobre cualquier área borrada para devolver los píxeles originales de la imagen."
+                : tool === "wand"
+                  ? "Haz clic sobre cualquier color de la imagen para eliminarlo según la tolerancia."
+                  : "Ajusta los 4 bordes para recortar exactamente la parte que necesitas."}
           </p>
           <div className="flex items-center gap-2">
             <button
