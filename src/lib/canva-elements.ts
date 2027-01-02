@@ -325,6 +325,12 @@ export async function removeBackgroundWithAiBrowser(
   const { removeBackground } = await import("@imgly/background-removal");
 
   const blob = await removeBackground(src, {
+    model: "isnet_quint8",
+    device: "cpu",
+    output: {
+      format: "image/png",
+      quality: 0.92,
+    },
     progress: (key: string, current: number, total: number) => {
       if (onProgress && total > 0) {
         const pct = Math.min(99, Math.round((current / total) * 100));
